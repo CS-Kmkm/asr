@@ -77,6 +77,19 @@ test("Japanese model details show Japanese-only Vulkan runtime and pinned proven
   expect(facts.queryByRole("button", { name: "Remove download" })).toBeNull();
 });
 
+test("model selection distinguishes the saved model from the pending load", () => {
+  const current: ModelStatus = { modelId: "speech.cpp:haas-ja-v1.0:Q8_0", quantization: "4bit", installed: true, state: "ready", detail: "" };
+  const onConfigureModel = vi.fn();
+  renderPage({ asrBackend: "speech-cpp", modelId: "haas-ja-v1.0" }, "en", { model: current, onConfigureModel });
+  expect(screen.queryByText("Load the model to apply your selection.")).toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Japanese model" }), { target: { value: "qwen3-asr-0.6b" } });
+  expect(screen.getByText(`Current model: ${current.modelId}`)).toBeTruthy();
+  expect(screen.getByText("Load the model to apply your selection.")).toBeTruthy();
+  expect(onConfigureModel).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
+  expect(onConfigureModel).toHaveBeenCalledWith(expect.objectContaining({ modelId: "qwen3-asr-0.6b" }));
+});
+
 test("Whisper details show CPU/CUDA, unpinned revision and a labeled device-wide memory peak", () => {
   renderPage({ asrBackend: "faster-whisper", modelId: null }, "ja");
   const facts = within(screen.getByRole("region", { name: "モデルの詳細" }));
