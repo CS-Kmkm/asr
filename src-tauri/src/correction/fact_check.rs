@@ -7,6 +7,29 @@ use crate::{
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
+/// A sentence with several hiragana letters is strong evidence of Japanese.
+/// With substantial output, at most three kana and fewer than one kana per
+/// four letters can indicate a language switch that retains a name or term.
+/// Short labels and katakana-only terms can legitimately become kanji or Latin.
+fn largely_loses_kana(transcript: &str, corrected: &str) -> bool {
+    let hiragana = |c| matches!(c, '\u{3041}'..='\u{3096}');
+    if transcript.chars().filter(|&c| hiragana(c)).take(8).count() < 8 {
+        return false;
+    }
+    let mut letters = 0;
+    let mut kana = 0;
+    for c in corrected.chars() {
+        if hiragana(c) || matches!(c, '\u{30a1}'..='\u{30fa}' | '\u{ff66}'..='\u{ff9d}') {
+            kana += 1;
+            if kana >= 4 {
+                return false;
+            }
+        }
+        letters += usize::from(c.is_alphabetic());
+    }
+    letters >= 8 && kana * 4 < letters
+}
+
 fn conservative_output_is_plausible(source: &str, output: &str, terms: &[CorrectionTerm]) -> bool {
     let normalize = |text: &str| fold(&text.nfkc().collect::<String>());
     let mut source = normalize(source);
@@ -111,6 +134,11 @@ pub(super) fn validate_correction_output_with_terms(
 ) -> Result<(), CorrectionError> {
     if settings.correction_mode != "intent_aware" {
         return Ok(());
+    }
+    if largely_loses_kana(transcript, corrected) {
+        return Err(CorrectionError::ProtectedContentChanged(
+            ProtectedContentKind::Language,
+        ));
     }
     let edits = fact_edits(settings);
     protected_rejection(transcript, corrected, edits, dictionary_hints).map_or(Ok(()), |kind| {
