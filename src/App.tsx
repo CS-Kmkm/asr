@@ -833,6 +833,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
 
   return (
     <div className="app-shell">
+      <a className="skip-to-content" href="#main-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("main-content")?.focus();
+      }}>{t("Skip to content")}</a>
       <aside>
         <div className="brand">
           <span className="brand-mark">LV</span>
@@ -861,7 +865,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         </nav>
       </aside>
 
-      <main>
+      <main id="main-content" tabIndex={-1}>
         <header>
           <div>
             <h1>{t(pageLabel)}</h1>
