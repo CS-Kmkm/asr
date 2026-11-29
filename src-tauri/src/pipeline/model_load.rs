@@ -11,7 +11,9 @@ pub(crate) fn model_load_failure_message(error: &AsrError) -> &'static str {
         AsrError::Worker(error) => match error.code.as_str() {
             "speech_cpp_unsupported_platform" => "Japanese Vulkan models require Windows x64. Select faster-whisper on this system.",
             "speech_cpp_artifact_invalid" => "Speech model verification failed. Existing files were preserved. Select faster-whisper or check the speech.cpp cache.",
+            "speech_cpp_cache_unwritable" => "The speech model cache is not writable. Check disk space and write access to the local speech.cpp cache, then load the model again.",
             "speech_cpp_unavailable" => "The Vulkan speech model could not start. Check network, disk space and GPU drivers, or select faster-whisper.",
+            "model_not_cached" => "Offline mode requires model files already cached. Turn it off and explicitly load the model first.",
             "model_artifact_invalid" => "Model file verification failed. Existing files were preserved. Select another model, or check the downloaded model folder.",
             "cuda_unavailable" => "CUDA could not be used for this model. Choose CPU as the speech device, or run worker setup and check the NVIDIA driver.",
             "decision_runtime_conflict" => "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.",
@@ -83,6 +85,8 @@ mod tests {
                 "hf_download_failed",
                 "invalid_api_config",
                 "model_artifact_invalid",
+                "model_not_cached",
+                "speech_cpp_cache_unwritable",
                 "cuda_unavailable",
                 "invalid_model",
                 "decision_runtime_conflict",
