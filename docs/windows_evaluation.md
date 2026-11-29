@@ -25,6 +25,24 @@ Clippy が通ると、ランナーがゲストで実行する `check_vm_micropho
 評価は、ユーザーが対話端末から起動するローカルツールで行います。権限ダイアログの操作は
 ユーザーが先に済ませます。以下は実行手順であり、実機での合格記録ではありません。
 
+## #115 の日常入力とネイティブ同梱版の初回セットアップ
+
+日常入力試験では `run_vm_insertion_smoke.ps1` の `-DailyManifest` に `asr-bench-manifest/1` 形式のマニフェストを渡します。異なる音声を10〜20件指定し、各項目の `daily_category` を `ja-short`、`ja-long`、`ja-en` のいずれかにします。3種類とも2件以上とし、日英混在には実際に英語を発声する音声を含めます。各 WAV の SHA-256 をマニフェストに記録します。既存の固定短音声レーンとは別に実行します。
+
+Notepad、VS Code、Chrome で同じ順序の音声を、アプリを起動したまま続けて録音します。各アプリの中間に5秒の無操作時間を設けます。既存の faster-whisper CPU 評価プロファイルを使い、補正・ライブ挿入はオフです。挿入の分母は予定件数、重複の分母はワーカー出力と受信欄を照合できた件数です。遅延の p50/p95 は、独立した受信欄で完全一致を確認した成功試行だけを集計します。試行の途中で安全に継続できなくなった場合も、試行予定数を維持します。出力の `daily-public.json` には音声や認識文を含めず、入力の識別子、環境、試行別の照合結果と集計を記録します。
+
+ネイティブ同梱版の初回試験では、[speech.cpp v0.10.1 の公式 Windows x64 Vulkan アーカイブ](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.10.1) を使います。アーカイブの SHA-256 が `a8fe0e4b4f463c460e7ace9d38c363bec08b254cac5a7f764b7967af35d4fa1a` であることを確認し、`speech.exe`、`speech.dll`、対応するライセンスをリポジトリの `.ai/speech-cpp-packaging/runtime-0.10.1/` に配置します。2つの実行時ファイルのハッシュは `scripts/run_vm_insertion_smoke.ps1` の固定値に照合します。次のコマンドで専用の NSIS を作成します。
+
+```powershell
+pnpm.cmd exec tauri build --config src-tauri/tauri.speech-cpp.conf.json --config scripts/tauri.cold-native-evaluation.conf.json --bundles nsis
+```
+
+生成した NSIS と同じビルドの実行ファイルを使います。候補の JSON には `identifier`（`org.localvoice.input.eval-cold`）、`revision`（40桁）、`app_sha256`、`config_sha256`（専用設定ファイル）、`installer_sha256` を記録します。Tauri は NSIS のパッケージ内だけ実行ファイルのメタデータを変更します。別の評価アカウントで同じ NSIS を試験用ディレクトリに展開し、中の `local-voice-input.exe` をハッシュして候補 JSON の `installed_app_sha256` に記録します。
+
+VM ランナーに `-NativeNotepad -RealFixture short -NativeCandidatePath <候補JSON> -NativeColdInstaller <NSIS>` と共通の実行ファイル・リビジョン・VM 資格情報・出力先を渡します。サインイン済みの評価ユーザー `ASREvalReal` の新規専用プロファイルと空のモデルキャッシュを使い、製品の Python と uv の指定先を存在しないファイルに設定します。VM のポータブル Python と uv は評価ハーネスの起動にのみ使います。
+
+同梱版のネイティブ経路は `ASR_NATIVE_SPEECH_CPP=cpu` または `vulkan` で有効にします。初めてモデルを読み込む際は、オフライン専用設定を解除し、モデル配布先への HTTPS 接続と、標準ユーザーが書き込める `%LOCALAPPDATA%\LocalVoice\speech.cpp` の空き容量を確保します。管理者権限や Python・uv の導入は同梱版のモデル取得には不要です。ネットワークや容量・権限のエラーは条件を直して読み込みを再試行してください。整合性エラーが続く場合は、破損と判明したキャッシュを別の場所へ退避してから再取得します。ランタイム同梱ファイルが欠損している場合は、検証したインストーラーで再インストールしてください。
+
 ## #110 の VM 内挿入スモーク
 
 ホストの PowerShell 7 から、`ASR-Eval` に評価対象のビルドを転送して3ケースを実行できます。

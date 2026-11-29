@@ -23,7 +23,7 @@ from evaluation_events import EventReader, EvidenceError, SourceUnavailable
 from score_asr import Options, _manifest_metrics, load_manifest, parse_args as score_args
 from windows_acceptance import (
     HELD_WORKER_GUARDS, MOCK_EXTERNAL, MOCK_INSERTION, MOCK_NOTEPAD, MOCK_TEXT, REAL_EXTERNAL, REAL_EXTERNAL_REPEATS,
-    NATIVE_MODEL, NATIVE_MODELS, NATIVE_NOTEPAD, NORMAL_MATRIX_CONDITIONS, NORMAL_MATRIX_TARGETS, matrix_text,
+    COLD_NATIVE_PROFILE, NATIVE_MODEL, NATIVE_MODELS, NATIVE_NOTEPAD, NORMAL_MATRIX_CONDITIONS, NORMAL_MATRIX_TARGETS, matrix_text,
     REAL_NOTEPAD, REAL_RECEIVERS, VM_CLASSIC_TERMINALS, VM_FULL_SCENARIOS, VM_INFLIGHT_GUARDS, VM_SMOKE_SCENARIOS,
     WORKER_RECOVERY, WORKER_RECOVERY_TRIALS,
     delivery_digest, live_process_start, read_real_proof, require_evaluation_guest, worker_identity,
@@ -191,7 +191,7 @@ def probed_worker():
         transcription_count += 1
         text, segments = original(self, audio_path, *args, **kwargs)
         manifest = load_manifest(Path(real_manifest))
-        item, = manifest['items']
+        item = manifest['items'][transcription_count - 1] if len(manifest['items']) > 1 else manifest['items'][0]
         capture = speech_capture_evidence(item['audio_path'], audio_path)
         options = score_args([])
         options._terms = []
@@ -205,7 +205,9 @@ def probed_worker():
                 'ctranslate2_version': version('ctranslate2'),
                 'worker_pid': os.getpid(), 'model_load_id': self.evaluation_load_id,
                 'model_load_count': load_count, 'transcription_index': transcription_count,
-                'delivery_sha256': delivery_digest(text), **capture,
+                'delivery_sha256': delivery_digest(text),
+                'delivery_chars': len(text.replace('\r\n', '\n').replace('\r', '\n')),
+                'fixture_id': item['id'], **capture,
                 'cer_raw': scores['raw']['cer'], 'cer_normalized': scores['normalized']['cer'],
             }, report, allow_nan=False)
         temporary.rename(destination)
@@ -291,10 +293,11 @@ def stage_capture_probe(root):
     )
 
 
-def prepare_profile(*, real=False, native_model=None):
+def prepare_profile(*, real=False, native_model=None, cold_native=False):
     if os.environ.get('USERNAME', '').casefold() != ('asrevalreal' if real else 'asreval'):
         raise EvidenceError('expected the dedicated evaluation user')
-    profile_name = NATIVE_MODELS[native_model][0] if native_model else 'org.localvoice.input'
+    profile_name = COLD_NATIVE_PROFILE if cold_native else (
+        NATIVE_MODELS[native_model][0] if native_model else 'org.localvoice.input')
     profile = Path(os.environ['APPDATA']) / profile_name / 'local-voice-input.sqlite3'
     config = {
         'asrEvaluationProfile': 'vm-insertion-smoke/1', 'setupComplete': True,
@@ -310,12 +313,15 @@ def prepare_profile(*, real=False, native_model=None):
     }
     if native_model:
         config.update(asrEvaluationProfile='vm-native-notepad/1', asrBackend='speech-cpp',
-                      asrDevice='cpu', speechLocale='ja-JP', modelQuantization='8bit', modelId=native_model)
+                      asrDevice='cpu', speechLocale='ja-JP', modelQuantization='8bit', modelId=native_model,
+                      offlineOnly=not cold_native)
     elif real:
         config.update(asrEvaluationProfile='vm-real-notepad/1', asrBackend='faster-whisper',
                       asrDevice='cpu', speechLocale='ja-JP', modelQuantization='4bit',
                       modelId=str(REAL_MODEL))
     if profile.exists():
+        if cold_native:
+            raise EvidenceError('cold native lane requires a new evaluation profile')
         with closing(sqlite3.connect(profile.as_uri() + '?mode=ro', uri=True)) as db:
             row = db.execute("SELECT value FROM settings WHERE key='app_settings'").fetchone()
         stored = json.loads(row[0]) if row else {}
@@ -369,7 +375,8 @@ def trial_directory(case_dir, index, repeats):
 
 
 def run_acceptance(root, scenario, profile, manifest, item, exe_hash, events, directory, index, *,
-                   mock_on_real_profile=False, mock_text=None, matrix_trial=None, native_model=None):
+                   mock_on_real_profile=False, mock_text=None, matrix_trial=None, native_model=None,
+                   cold_native=False):
     real = scenario in REAL_RECEIVERS
     native = scenario == NATIVE_NOTEPAD
     recovery = scenario == WORKER_RECOVERY
@@ -382,6 +389,8 @@ def run_acceptance(root, scenario, profile, manifest, item, exe_hash, events, di
         command.extend(('--real-case', scenario, '--worker-proof', str(directory / 'capture-proof.json')))
     elif native:
         command.extend(('--native-notepad', '--native-model', native_model))
+        if cold_native:
+            command.append('--cold-native')
     else:
         command.append('--mock-insertion')
         if matrix_trial:
@@ -399,7 +408,7 @@ def run_acceptance(root, scenario, profile, manifest, item, exe_hash, events, di
             command.extend(('--inflight-proof', str(directory / 'worker-hold-ready')))
     with (directory / 'acceptance.log').open('xb') as log:
         external = scenario in MOCK_EXTERNAL or scenario in VM_CLASSIC_TERMINALS
-        timeout = 160 if real or native else 100 if recovery else 65 if external else 50
+        timeout = 1000 if cold_native else 160 if real or native else 100 if recovery else 65 if external else 50
         code = subprocess.run(command, timeout=timeout, check=False,
                               stdout=log, stderr=subprocess.STDOUT).returncode
     report_path = directory / 'acceptance' / 'acceptance.json'
@@ -441,6 +450,31 @@ def check_real_trial(trial, reader, process, proof, requests, index, previous):
         trial.update(status='FAIL', reason='unexpected_real_worker_request_or_model_load')
     elif proof.get('capture_matches_fixture') is not True:
         trial.update(status='FAIL', reason='recorded_signal_does_not_match_fixture')
+
+
+def daily_items(manifest):
+    items = manifest['items']
+    counts = {category: sum(item.get('daily_category') == category for item in items)
+              for category in ('ja-short', 'ja-long', 'ja-en')}
+    if not 10 <= len(items) <= 20 or min(counts.values()) < 2 or sum(counts.values()) != len(items):
+        raise ValueError('daily manifest requires 10–20 items and at least two per category')
+    if len({item.get('audio_sha256') for item in items}) != len(items):
+        raise ValueError('daily manifest requires distinct audio')
+    return [item['id'] for item in items]
+
+
+def daily_summary(trials, planned):
+    rows = [trial['acceptance']['results'][0] for trial in trials]
+    passed = sum(trial['status'] == 'PASS' for trial in trials)
+    duplicates = sum(row.get('duplicate_delivery') is True for row in rows)
+    observed = sum(type(row.get('duplicate_delivery')) is bool for row in rows)
+    latency = [row['stop_to_observed_insertion_ms']
+               for trial, row in zip(trials, rows, strict=True) if trial['status'] == 'PASS']
+    return {'planned': planned, 'attempted': len(rows), 'insertions': passed,
+            'insertion_rate': passed / planned, 'duplicates': duplicates, 'duplicate_observed': observed,
+            'duplicate_rate': duplicates / observed if observed else None,
+            'latency_samples': len(latency), 'p50_ms': statistics.median(latency) if latency else None,
+            'p95_ms': statistics.quantiles(latency, n=20, method='inclusive')[-1] if len(latency) > 1 else None}
 
 
 def check_worker_recovery_trial(trial, trials, reader, process, requests):
@@ -499,7 +533,7 @@ $worker = Get-Process -Id $workers[0].ProcessId
 
 
 def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mock_on_real_profile=False,
-             native_model=None):
+             native_model=None, daily=None, cold_native=None):
     real = scenario in REAL_RECEIVERS
     native = scenario == NATIVE_NOTEPAD
     case_dir = root / 'cases' / scenario
@@ -509,7 +543,7 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
     request_log = case_dir / 'transcription-requests.log'
     request_log.touch(exist_ok=False)
     case = {'scenario': scenario, 'status': 'BLOCKED'}
-    app = root / 'local-voice-input.exe'
+    app = root / ('installed/local-voice-input.exe' if cold_native else 'local-voice-input.exe')
     mock_text = None if real or native else MOCK_TEXT + uuid.uuid4().hex[:16]
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('ASR_')}
     env.update(ASR_EVAL_EVENTS=str(events), ASR_PYTHON=sys.executable,
@@ -536,20 +570,25 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
     if native:
         case['native_model'] = native_model
         cache = root / 'native-cache'
-        native_exe = cache / 'runtime-0.10.1' / 'speech.exe'
+        native_exe = (app.parent / 'speech-cpp' if cold_native else cache) / 'runtime-0.10.1' / 'speech.exe'
         model_file = NATIVE_MODELS[native_model][1]
         native_models = list(cache.glob(f'*/{model_file}'))
-        if not native_exe.is_file() or len(native_models) != 1:
+        if not native_exe.is_file() or (cache.exists() if cold_native else len(native_models) != 1):
             raise EvidenceError('staged native runtime or model missing')
         # A fallback Python ASR path must not run for this lane.
         env.update(ASR_NATIVE_SPEECH_CPP='cpu', ASR_SPEECH_CPP_HOME=str(cache),
                    ASR_PYTHON=str(root / 'disabled-python.exe'))
+        if cold_native:
+            env['ASR_UV'] = str(root / 'disabled-uv.exe')
+            native_models = [cache / cold_native['revision'] / model_file]
     trials = []
     operations = []
     worker_identity = None
     request_offset = 0
     if repeats > 1:
         case.update(requested_trials=repeats, trials=trials)
+    if daily:
+        case['daily_items'] = daily
     with (case_dir / 'app.log').open('xb') as log:
         process = subprocess.Popen([str(app)], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -564,9 +603,13 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
                 directory = trial_directory(case_dir, index, repeats)
                 if repeats > 1 and not recovery:
                     directory.mkdir()
+                item_id = daily[index - 1] if daily else item
+                if daily and index == len(daily) // 2 + 1:
+                    time.sleep(5)
                 trial = recovery_trials[index - 1] if recovery else run_acceptance(
-                    root, scenario, profile, manifest, item, exe_hash, events, directory, index,
-                    mock_on_real_profile=mock_on_real_profile, mock_text=mock_text, native_model=native_model)[0]
+                    root, scenario, profile, manifest, item_id, exe_hash, events, directory, index,
+                    mock_on_real_profile=mock_on_real_profile, mock_text=mock_text, native_model=native_model,
+                    cold_native=bool(cold_native))[0]
                 trials.append(trial)
                 all_requests = request_log.read_text(encoding='ascii').splitlines()
                 if any(request != 'transcribe' for request in all_requests):
@@ -593,12 +636,21 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
                     reader.poll()
                     proof = read_real_proof(directory / capture.name)
                     check_real_trial(trial, reader, process, proof, requests, index, operations)
-                    if trial['status'] == 'PASS':
+                    if daily and trial['status'] == 'PASS' and proof.get('fixture_id') != item_id:
+                        trial.update(status='FAIL', reason='worker_used_unexpected_daily_fixture')
+                    operation = trial['acceptance']['results'][0].get('operation_id')
+                    daily_can_continue = (daily and proof and proof.get('fixture_id') == item_id
+                                          and proof.get('transcription_index') == index and len(requests) == 1
+                                          and proof.get('worker_pid') and proof.get('model_load_id')
+                                          and reader.pid == process.pid and process.poll() is None
+                                          and reader.phase == 'idle' and operation is not None
+                                          and list(reader.takes) == [*operations, operation])
+                    if trial['status'] == 'PASS' or daily_can_continue:
                         identity = (proof['worker_pid'], proof['model_load_id'])
                         if worker_identity not in (None, identity):
                             trial.update(status='FAIL', reason='worker_or_loaded_model_changed')
                         worker_identity = identity
-                        operations.append(trial['acceptance']['results'][0]['operation_id'])
+                        operations.append(operation)
                 else:
                     proof_path = directory / capture.name
                     proof = json.loads(proof_path.read_text(encoding='utf-8')) if proof_path.is_file() else None
@@ -617,7 +669,7 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
                     case['status'] = trial['status']
                     if 'reason' in trial:
                         case['reason'] = trial['reason']
-                if trial['status'] != 'PASS' and not native:
+                if trial['status'] != 'PASS' and not native and not (daily and daily_can_continue):
                     break
             if native:
                 statuses = {row['status'] for row in trials}
@@ -642,6 +694,18 @@ def run_case(root, scenario, profile, manifest, item, exe_hash, *, repeats=1, mo
         case['native_worker_reaped'] = live_process_start(pid, exit_wait_ms=5000) != started
         if not case['native_worker_reaped']:
             case.update(status='FAIL', reason='native_worker_survived_app_exit')
+    if cold_native and case['status'] == 'PASS':
+        with native_models[0].open('rb') as model:
+            actual = hashlib.file_digest(model, 'sha256').hexdigest()
+        if actual != cold_native['sha256'] or (cache / 'runtime-0.10.1').exists():
+            case.update(status='FAIL', reason='unexpected_cold_cache_contents')
+        case['cold_download_sha256'] = actual
+    if daily:
+        case['daily_summary'] = daily_summary(trials, len(daily))
+        if any(trial['status'] == 'FAIL' for trial in trials):
+            case['status'] = 'FAIL'
+        elif len(trials) != len(daily) or any(trial['status'] != 'PASS' for trial in trials):
+            case['status'] = 'BLOCKED'
     return case
 
 
@@ -763,15 +827,19 @@ def main():
     modes.add_argument('--inflight-guards', action='store_true')
     modes.add_argument('--real-notepad', action='store_true')
     modes.add_argument('--real-apps', action='store_true')
+    modes.add_argument('--real-daily', action='store_true')
     modes.add_argument('--native-notepad', action='store_true')
     parser.add_argument('--native-model', choices=NATIVE_MODELS)
+    parser.add_argument('--cold-native', action='store_true')
     parser.add_argument('--real-repeats', type=int, default=1)
     parser.add_argument('--mock-on-real-profile', action='store_true')
     args = parser.parse_args()
     if args.native_model and not args.native_notepad:
         parser.error('--native-model requires --native-notepad')
     native_model = (args.native_model or NATIVE_MODEL) if args.native_notepad else None
-    real = args.real_notepad or args.real_apps or args.native_notepad
+    if args.cold_native and (native_model != NATIVE_MODEL or args.real_repeats != 1):
+        parser.error('--cold-native requires one bundled native Qwen take')
+    real = args.real_notepad or args.real_apps or args.native_notepad or args.real_daily
     matrix_samples = 50 if args.normal_matrix else 1 if args.normal_matrix_pilot else 0
     if not 1 <= args.real_repeats <= 80 or (args.real_repeats != 1 and not real):
         parser.error('--real-repeats accepts 1–80 and requires a real mode for multiple takes')
@@ -788,7 +856,7 @@ def main():
         scenarios = VM_INFLIGHT_GUARDS
     elif args.real_notepad:
         scenarios = (REAL_NOTEPAD,)
-    elif args.real_apps:
+    elif args.real_apps or args.real_daily:
         scenarios = tuple(REAL_RECEIVERS)
     elif args.native_notepad:
         scenarios = (NATIVE_NOTEPAD,)
@@ -796,7 +864,7 @@ def main():
     output = root / 'result.json'
     if output.exists():
         raise FileExistsError('evaluation run already has a report')
-    app = root / 'local-voice-input.exe'
+    app = root / ('installed/local-voice-input.exe' if args.cold_native else 'local-voice-input.exe')
     result = {'schema': 'asr-vm-insertion-smoke/2', 'app_source_revision': args.revision,
               'status': 'BLOCKED', 'cases': [], 'mock_on_real_profile': args.mock_on_real_profile}
     try:
@@ -804,14 +872,23 @@ def main():
         contain_guest_processes()
         app_image = app.read_bytes()
         result['exe_sha256'] = hashlib.sha256(app_image).hexdigest()
-        if native_model and NATIVE_MODELS[native_model][0].encode('ascii') not in app_image:
+        profile_name = COLD_NATIVE_PROFILE if args.cold_native else NATIVE_MODELS[native_model][0] if native_model else None
+        if profile_name and profile_name.encode('ascii') not in app_image:
             raise EvidenceError('native evaluation identifier is missing from the staged executable')
         del app_image
-        profile = prepare_profile(real=real or args.mock_on_real_profile, native_model=native_model)
+        profile = prepare_profile(real=real or args.mock_on_real_profile, native_model=native_model,
+                                  cold_native=args.cold_native)
+        cold_pin = json.loads((root / 'cold-model.json').read_text(encoding='utf-8')) if args.cold_native else None
+        daily = None
         if real:
             manifest = root / 'real-fixture' / 'manifest.json'
-            staged_item, = load_manifest(manifest)['items']
-            item = staged_item['id']
+            staged_manifest = load_manifest(manifest)
+            if args.real_daily:
+                daily = daily_items(staged_manifest)
+                item = None
+            else:
+                staged_item, = staged_manifest['items']
+                item = staged_item['id']
         else:
             manifest, item = fixture(root)
         stage_capture_probe(root)
@@ -826,10 +903,10 @@ def main():
                 if case.get('requires_session_reset'):
                     raise AcceptanceTimeout(case['reason'])
                 continue
-            repeats = REAL_EXTERNAL_REPEATS if scenario in REAL_EXTERNAL else args.real_repeats
+            repeats = len(daily) if daily else REAL_EXTERNAL_REPEATS if scenario in REAL_EXTERNAL else args.real_repeats
             result['cases'].append(run_case(root, scenario, profile, manifest, item, result['exe_sha256'],
                                             repeats=repeats, mock_on_real_profile=args.mock_on_real_profile,
-                                            native_model=native_model))
+                                            native_model=native_model, daily=daily, cold_native=cold_pin))
     except (EvidenceError, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as exc:
         result['reason'] = str(exc)
         if isinstance(exc, (AcceptanceTimeout, subprocess.TimeoutExpired)):

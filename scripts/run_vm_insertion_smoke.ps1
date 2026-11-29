@@ -10,10 +10,12 @@ param(
     [switch]$InflightGuards,
     [switch]$RealModelNotepad,
     [switch]$RealApps,
+    [string]$DailyManifest,
     [switch]$NativeNotepad,
     [ValidateSet('qwen3-asr-0.6b', 'haas-ja-v1.0')][string]$NativeModel = 'qwen3-asr-0.6b',
     [string]$NativeCacheDirectory,
     [string]$NativeCandidatePath,
+    [string]$NativeColdInstaller,
     [switch]$MockOnRealProfile,
     [ValidateRange(1, 80)][int]$RealRepeats = 1,
     [ValidateSet('original', 'short')][string]$RealFixture = 'original',
@@ -27,11 +29,19 @@ if ($NativeNotepad -and ($RealModelNotepad -or $RealApps -or $IncludeNotepad -or
         $NormalMatrix -or $ClassicTerminals -or $InflightGuards -or $MockOnRealProfile -or $RealFixture -ne 'short')) {
     throw 'Native Notepad requires the short fixture and its own evaluation suite.'
 }
-if ([bool]$NativeCacheDirectory -ne $NativeNotepad.IsPresent -or [bool]$NativeCandidatePath -ne $NativeNotepad.IsPresent) {
-    throw 'Native Notepad requires the isolated build manifest and an explicit pinned cache directory.'
+if ([bool]$NativeCacheDirectory -ne ($NativeNotepad -and -not $NativeColdInstaller) -or
+        [bool]$NativeCandidatePath -ne $NativeNotepad.IsPresent) {
+    throw 'Native Notepad requires an isolated build and exactly one of a pinned cache or a cold installer.'
+}
+if ($NativeColdInstaller -and (-not $NativeNotepad -or $NativeModel -ne 'qwen3-asr-0.6b' -or $RealRepeats -ne 1)) {
+    throw 'The cold installer lane requires one native Qwen take.'
 }
 if ($PSBoundParameters.ContainsKey('NativeModel') -and -not $NativeNotepad) { throw 'NativeModel requires NativeNotepad.' }
 if ($RealApps -and -not $RealModelNotepad) { throw 'RealApps requires RealModelNotepad.' }
+if ($DailyManifest -and ($referenceRun -or $RealApps -or $IncludeNotepad -or $ExpandedMatrix -or
+        $ClassicTerminals -or $NormalMatrix -or $InflightGuards -or $MockOnRealProfile)) {
+    throw 'DailyManifest selects its own real-model suite.'
+}
 if ($IncludeNotepad -and $RealModelNotepad) { throw 'Choose one Notepad mode.' }
 if ($ExpandedMatrix -and ($IncludeNotepad -or $RealModelNotepad)) { throw 'Choose one fixture suite.' }
 if ($ClassicTerminals -and ($ExpandedMatrix -or $IncludeNotepad -or $RealModelNotepad)) { throw 'Choose one fixture suite.' }
@@ -41,7 +51,7 @@ if ($MockOnRealProfile -and $RealModelNotepad) { throw 'MockOnRealProfile is a m
 if (($RealRepeats -ne 1 -or $RealFixture -ne 'original') -and -not $referenceRun) {
     throw 'RealRepeats and RealFixture require a real model suite.'
 }
-$expectedUser = if ($referenceRun -or $MockOnRealProfile) { 'ASREvalReal' } else { 'ASREval' }
+$expectedUser = if ($referenceRun -or $DailyManifest -or $MockOnRealProfile) { 'ASREvalReal' } else { 'ASREval' }
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not $ManifestDirectory) { $ManifestDirectory = Join-Path $repo 'bench_data\manifests' }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
@@ -69,12 +79,25 @@ try {
     $credential = Import-Clixml -LiteralPath $ManagementCredentialPath
     $app = Get-Item -LiteralPath $AppBinary
     $digest = (Get-FileHash -LiteralPath $app.FullName).Hash
+    $executionDigest = $digest
     if ($NativeNotepad) {
         $candidate = Get-Content -Raw -Encoding UTF8 -LiteralPath $NativeCandidatePath | ConvertFrom-Json
         $variant = @{
             'qwen3-asr-0.6b' = @{ config = 'tauri.native-evaluation.conf.json'; identifier = 'org.localvoice.input.eval-native'; file = 'Qwen3-ASR-0.6B-Q8_0.gguf' }
             'haas-ja-v1.0' = @{ config = 'tauri.haas-evaluation.conf.json'; identifier = 'org.localvoice.input.eval-haas'; file = 'Haas-616M-ja-v1.0-Q8_0.gguf' }
         }[$NativeModel]
+        if ($NativeColdInstaller) {
+            $variant.config = 'tauri.cold-native-evaluation.conf.json'
+            $variant.identifier = 'org.localvoice.input.eval-cold'
+            $installer = Get-Item -LiteralPath $NativeColdInstaller
+            $installerHash = (Get-FileHash -LiteralPath $installer.FullName).Hash
+            if ($candidate.installer_sha256 -ne $installerHash -or $candidate.installed_app_sha256 -notmatch '^[a-f0-9]{64}$') {
+                throw 'Cold installer and independently obtained installed application digests are required.'
+            }
+            $executionDigest = $candidate.installed_app_sha256
+            $report.installer_sha256 = $installerHash
+            $report.installed_app_sha256 = $executionDigest
+        }
         $config = Join-Path $PSScriptRoot $variant.config
         $identifier = (Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).identifier
         if ($identifier -ne $variant.identifier -or
@@ -125,7 +148,40 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repo 'asr_worker') -File -Filter '*.py') {
         Copy-Item -LiteralPath $file.FullName -Destination "$guestRoot\asr_worker" -ToSession $session
     }
-    if ($referenceRun) {
+    if ($DailyManifest) {
+        $manifestFile = Get-Item -LiteralPath $DailyManifest
+        $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestFile.FullName | ConvertFrom-Json
+        $dailyItems = @($manifest.items)
+        $categories = 'ja-short', 'ja-long', 'ja-en'
+        if ($manifest.schema -ne 'asr-bench-manifest/1' -or $dailyItems.Count -lt 10 -or $dailyItems.Count -gt 20 -or
+                @($dailyItems.id | Select-Object -Unique).Count -ne $dailyItems.Count -or
+                @($dailyItems.audio_sha256 | Select-Object -Unique).Count -ne $dailyItems.Count) {
+            throw 'Daily manifest requires 10-20 individually pinned utterances with distinct ids and audio.'
+        }
+        foreach ($category in $categories) {
+            if (@($dailyItems | Where-Object daily_category -EQ $category).Count -lt 2) { throw "Missing daily coverage: $category" }
+        }
+        Invoke-Command -Session $session -ArgumentList $guestRoot -ScriptBlock {
+            param($root)
+            New-Item -ItemType Directory -Path (Join-Path $root 'real-fixture') | Out-Null
+        }
+        $report.daily_manifest_sha256 = (Get-FileHash -LiteralPath $manifestFile.FullName).Hash
+        $report.daily_fixtures = @(foreach ($item in $dailyItems) {
+            if ($item.id -notmatch '^[a-zA-Z0-9_-]+$' -or $item.daily_category -notin $categories -or
+                    $item.audio_sha256 -notmatch '^[a-f0-9]{64}$' -or [string]::IsNullOrWhiteSpace($item.reference)) {
+                throw 'Invalid daily fixture entry.'
+            }
+            $audio = Join-Path $manifestFile.DirectoryName $item.audio_path
+            if ((Get-FileHash -LiteralPath $audio).Hash -ne $item.audio_sha256) { throw 'Daily fixture digest mismatch.' }
+            $item.audio_path = "$($item.id).wav"
+            Copy-Item -LiteralPath $audio -Destination "$guestRoot\real-fixture\$($item.audio_path)" -ToSession $session
+            [ordered]@{ id = $item.id; category = $item.daily_category; audio_sha256 = $item.audio_sha256 }
+        })
+        Invoke-Command -Session $session -ArgumentList $guestRoot,($manifest | ConvertTo-Json -Depth 16 -Compress) -ScriptBlock {
+            param($root, $json)
+            [IO.File]::WriteAllText((Join-Path $root 'real-fixture\manifest.json'), $json, [Text.UTF8Encoding]::new($false))
+        }
+    } elseif ($referenceRun) {
         $report.requested_trials = $RealRepeats
         $manifestName = 'practical-ja-smoke-v1'
         $itemId = 'fleurs-ja_jp-test-1100824364670689611'
@@ -165,6 +221,8 @@ try {
         $report.input_reference_sha256 = $referenceHash
         $report.input_item_id = $itemId
         $report.fixture = $RealFixture
+    }
+    if ($referenceRun -or $DailyManifest) {
         if ($NativeNotepad) {
             $catalog = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repo 'src\asr-model-catalog.json') | ConvertFrom-Json
             $model = @($catalog.models | Where-Object id -EQ "speech-cpp:${NativeModel}")
@@ -181,22 +239,31 @@ try {
                 'runtime-0.10.1\speech.dll' = '923fb0babff5596202ae92dc5b6423a23579ab461bc7cce8b35258107ee05662'
             }
             $expected[(Join-Path $source.revision $source.file)] = $source.sha256
-            $report.model_files_sha256 = @(foreach ($file in $expected.Keys) {
-                $localAsset = Join-Path $NativeCacheDirectory $file
-                if ((Get-FileHash -LiteralPath $localAsset).Hash -ne $expected[$file]) { throw "Native asset hash mismatch: $file" }
-                $guestAsset = Join-Path "$guestRoot\native-cache" $file
-                Invoke-Command -Session $session -ArgumentList $guestAsset -ScriptBlock {
-                    param($path)
-                    New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
+            if ($NativeColdInstaller) {
+                Copy-Item -LiteralPath $installer.FullName -Destination "$guestRoot\cold-installer.exe" -ToSession $session
+                $modelPin = @{revision=$source.revision; sha256=$source.sha256} | ConvertTo-Json -Compress
+                Invoke-Command -Session $session -ArgumentList $guestRoot,$modelPin -ScriptBlock {
+                    param($root,$pin)
+                    [IO.File]::WriteAllText((Join-Path $root 'cold-model.json'), $pin, [Text.UTF8Encoding]::new($false))
                 }
-                Copy-Item -LiteralPath $localAsset -Destination $guestAsset -ToSession $session
-                $actual = Invoke-Command -Session $session -ArgumentList $guestAsset -ScriptBlock {
-                    param($path)
-                    (Get-FileHash -LiteralPath $path).Hash
-                }
-                if ($actual -ne $expected[$file]) { throw "Staged native asset hash mismatch: $file" }
-                [pscustomobject]@{ file = $file; sha256 = $actual }
-            })
+            } else {
+                $report.model_files_sha256 = @(foreach ($file in $expected.Keys) {
+                    $localAsset = Join-Path $NativeCacheDirectory $file
+                    if ((Get-FileHash -LiteralPath $localAsset).Hash -ne $expected[$file]) { throw "Native asset hash mismatch: $file" }
+                    $guestAsset = Join-Path "$guestRoot\native-cache" $file
+                    Invoke-Command -Session $session -ArgumentList $guestAsset -ScriptBlock {
+                        param($path)
+                        New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
+                    }
+                    Copy-Item -LiteralPath $localAsset -Destination $guestAsset -ToSession $session
+                    $actual = Invoke-Command -Session $session -ArgumentList $guestAsset -ScriptBlock {
+                        param($path)
+                        (Get-FileHash -LiteralPath $path).Hash
+                    }
+                    if ($actual -ne $expected[$file]) { throw "Staged native asset hash mismatch: $file" }
+                    [pscustomobject]@{ file = $file; sha256 = $actual }
+                })
+            }
         } else {
             $report.model_revision = '0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf'
             $report.model_files_sha256 = Invoke-Command -Session $session -ArgumentList $report.model_revision -ScriptBlock {
@@ -221,9 +288,9 @@ try {
     Assert-NotCancelled
     $externalRepeats = 2
     $externalTakes = if ($RealApps) { 2 * $externalRepeats } else { 0 }
-    $limit = if ($NormalMatrix -eq 'full') { 68400 } elseif ($NormalMatrix -eq 'pilot') { 1800 } elseif ($referenceRun) { 155 + 160 * ($RealRepeats + $externalTakes) } elseif ($ExpandedMatrix) { 1100 } elseif ($InflightGuards) { 480 } elseif ($IncludeNotepad) { 380 } else { 290 }
-    $previousRun = Invoke-Command -Session $session -ArgumentList $guestRoot,$taskName,$digest,$AppRevision,$runId,($IncludeNotepad.IsPresent),($RealModelNotepad.IsPresent),$expectedUser,$RealRepeats,$limit,($MockOnRealProfile.IsPresent),($ExpandedMatrix.IsPresent),($RealApps.IsPresent),($ClassicTerminals.IsPresent),$NormalMatrix,($InflightGuards.IsPresent),($NativeNotepad.IsPresent),$NativeModel -ScriptBlock {
-        param($root, $task, $expectedDigest, $revision, $owner, $notepad, $real, $userName, $repeats, $limit, $sharedMock, $expanded, $realApps, $classicTerminals, $normalMatrix, $inflightGuards, $nativeNotepad, $nativeModel)
+    $limit = if ($NormalMatrix -eq 'full') { 68400 } elseif ($NormalMatrix -eq 'pilot') { 1800 } elseif ($NativeColdInstaller) { 1350 } elseif ($DailyManifest) { 155 + 160 * 3 * $dailyItems.Count } elseif ($referenceRun) { 155 + 160 * ($RealRepeats + $externalTakes) } elseif ($ExpandedMatrix) { 1100 } elseif ($InflightGuards) { 480 } elseif ($IncludeNotepad) { 380 } else { 290 }
+    $previousRun = Invoke-Command -Session $session -ArgumentList $guestRoot,$taskName,$digest,$AppRevision,$runId,($IncludeNotepad.IsPresent),($RealModelNotepad.IsPresent),$expectedUser,$RealRepeats,$limit,($MockOnRealProfile.IsPresent),($ExpandedMatrix.IsPresent),($RealApps.IsPresent),($ClassicTerminals.IsPresent),$NormalMatrix,($InflightGuards.IsPresent),($NativeNotepad.IsPresent),$NativeModel,([bool]$DailyManifest),$installerHash,$executionDigest -ScriptBlock {
+        param($root, $task, $expectedDigest, $revision, $owner, $notepad, $real, $userName, $repeats, $limit, $sharedMock, $expanded, $realApps, $classicTerminals, $normalMatrix, $inflightGuards, $nativeNotepad, $nativeModel, $daily, $coldInstallerHash, $installedDigest)
         $ErrorActionPreference = 'Stop'
         if ((Get-FileHash -LiteralPath (Join-Path $root 'local-voice-input.exe')).Hash -ne $expectedDigest) {
             throw 'The staged guest executable has an unexpected hash.'
@@ -236,15 +303,38 @@ try {
         $command = @'
 $ErrorActionPreference = 'Stop'
 $resultPath = Join-Path $PWD 'runner.log'
+trap {
+    $_.Exception.Message | Set-Content -LiteralPath $resultPath -Encoding UTF8
+    exit 2
+}
+if ('__INSTALLER_SHA__') {
+    $ErrorActionPreference = 'Stop'
+    if (Get-Command uv.exe -ErrorAction SilentlyContinue) { throw 'Cold lane requires uv absent from PATH.' }
+    if (Get-Command python.exe -ErrorAction SilentlyContinue | Where-Object Source -NotLike '*\WindowsApps\*') {
+        throw 'Cold lane requires Python absent from PATH.'
+    }
+    $profile = Join-Path $env:APPDATA 'org.localvoice.input.eval-cold'
+    $product = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Local Voice Input Cold Evaluation'
+    if ((Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $product)) { throw 'Cold lane requires a fresh evaluation profile and install.' }
+    $installer = Join-Path $PWD 'cold-installer.exe'
+    if ((Get-FileHash -LiteralPath $installer).Hash -ne '__INSTALLER_SHA__') { throw 'Guest installer digest mismatch.' }
+    $destination = Join-Path $PWD 'installed'
+    $installed = Start-Process -FilePath $installer -ArgumentList "/S /NS /D=$destination" -PassThru -Wait -WindowStyle Hidden
+    if ($installed.ExitCode -ne 0 -or (Get-FileHash -LiteralPath (Join-Path $destination 'local-voice-input.exe')).Hash -ne '__APP_SHA__') {
+        throw 'The cold installer failed or installed an unexpected executable.'
+    }
+}
 $entry = Join-Path $PWD 'scripts\vm_insertion_smoke.py'
 & 'C:\ASR-Evaluation\runtime\uv.exe' run --offline --no-project --python 'C:\ASR-Evaluation\runtime\python\python.exe' $entry --revision __REVISION__ __EXTERNAL_CASE__ *> $resultPath
 exit $LASTEXITCODE
 '@
-        $externalCase = if ($nativeNotepad) { "--native-notepad --native-model $nativeModel --real-repeats $repeats" } elseif ($realApps) { "--real-apps --real-repeats $repeats" } elseif ($real) { "--real-notepad --real-repeats $repeats" } elseif ($expanded) {
+        $externalCase = if ($daily) { '--real-daily' } elseif ($nativeNotepad) { "--native-notepad --native-model $nativeModel --real-repeats $repeats" } elseif ($realApps) { "--real-apps --real-repeats $repeats" } elseif ($real) { "--real-notepad --real-repeats $repeats" } elseif ($expanded) {
             '--expanded-matrix'
         } elseif ($classicTerminals) { '--classic-terminals' } elseif ($normalMatrix -eq 'full') { '--normal-matrix' } elseif ($normalMatrix -eq 'pilot') { '--normal-matrix-pilot' } elseif ($inflightGuards) { '--inflight-guards' } elseif ($notepad) { '--include-notepad' } else { '' }
         if ($sharedMock) { $externalCase += ' --mock-on-real-profile' }
-        $command = $command.Replace('__REVISION__', $revision).Replace('__EXTERNAL_CASE__', $externalCase)
+        if ($coldInstallerHash) { $externalCase += ' --cold-native' }
+        $command = $command.Replace('__REVISION__', $revision).Replace('__EXTERNAL_CASE__', $externalCase).
+            Replace('__INSTALLER_SHA__', [string]$coldInstallerHash).Replace('__APP_SHA__', $installedDigest)
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         $pwsh = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded" -WorkingDirectory $root
@@ -279,7 +369,7 @@ exit $LASTEXITCODE
     }
     if (-not $completed) { throw 'The guest task did not finish before the deadline.' }
     $guestResult = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($guestResult.schema -ne 'asr-vm-insertion-smoke/2' -or $guestResult.app_source_revision -ne $AppRevision -or $guestResult.exe_sha256 -ne $digest) {
+    if ($guestResult.schema -ne 'asr-vm-insertion-smoke/2' -or $guestResult.app_source_revision -ne $AppRevision -or $guestResult.exe_sha256 -ne $executionDigest) {
         throw 'Guest report identity could not be verified.'
     }
     if ($guestResult.mock_on_real_profile -ne $MockOnRealProfile.IsPresent) {
@@ -292,13 +382,64 @@ exit $LASTEXITCODE
     if ($RealModelNotepad) { $expectedCases = 'real-notepad' }
     if ($NativeNotepad) { $expectedCases = 'native-notepad' }
     if ($RealApps) { $expectedCases += ',real-vscode,real-chrome' }
+    if ($DailyManifest) { $expectedCases = 'real-notepad,real-vscode,real-chrome' }
     if ($ClassicTerminals) { $expectedCases = 'mock-mintty,mock-putty' }
     if ($NormalMatrix) { $expectedCases = 'mock-insertion,mock-notepad,mock-chrome,mock-vscode,mock-terminal' }
     if ($InflightGuards) { $expectedCases = 'ime-composition,cancel-processing,clipboard-rich,clipboard-newer-during-asr' }
     if ($caseNames -ne $expectedCases -or @($guestResult.cases | Where-Object status -NotIn @('PASS','FAIL','BLOCKED')).Count) {
         throw 'Guest case coverage could not be verified.'
     }
-    if ($referenceRun) {
+    if ($DailyManifest) {
+        foreach ($case in $guestResult.cases | Where-Object status -EQ 'PASS') {
+            if (($case.daily_items -join ',') -ne ($dailyItems.id -join ',') -or
+                    $case.daily_summary.planned -ne $dailyItems.Count -or
+                    $case.daily_summary.insertions -ne $dailyItems.Count -or
+                    $case.daily_summary.duplicate_observed -ne $dailyItems.Count -or
+                    $case.daily_summary.duplicates -ne 0 -or @($case.trials).Count -ne $dailyItems.Count) {
+                throw 'Daily trial coverage could not be verified.'
+            }
+            for ($index = 0; $index -lt $dailyItems.Count; $index++) {
+                $trial = $case.trials[$index]
+                if ($trial.index -ne ($index + 1) -or $trial.status -ne 'PASS' -or
+                        $trial.acceptance.item_id -ne $dailyItems[$index].id -or
+                        $trial.acceptance.audio_sha256 -ne $dailyItems[$index].audio_sha256) {
+                    throw 'Daily fixture evidence did not match the plan.'
+                }
+            }
+        }
+        $publicReport = [ordered]@{
+            schema = 'asr-daily-evidence/1'
+            app_revision = $AppRevision
+            app_sha256 = $executionDigest
+            model_revision = $report.model_revision
+            manifest_sha256 = $report.daily_manifest_sha256
+            fixtures = $report.daily_fixtures
+            cases = @(foreach ($case in $guestResult.cases) {
+                [ordered]@{
+                    receiver = $case.scenario
+                    status = $case.status
+                    summary = $case.daily_summary
+                    trials = @(foreach ($trial in $case.trials) {
+                        $acceptance = $trial.acceptance
+                        $observation = $acceptance.results[0]
+                        [ordered]@{
+                            index = $trial.index
+                            fixture = $acceptance.item_id
+                            status = $trial.status
+                            os_build = $acceptance.runtime.os_build
+                            applications = @($acceptance.applications | Select-Object process,version)
+                            faster_whisper = $trial.real_worker_proof.faster_whisper_version
+                            ctranslate2 = $trial.real_worker_proof.ctranslate2_version
+                            exact_receiver_match = $observation.exact_receiver_match
+                            duplicate_delivery = $observation.duplicate_delivery
+                            stop_to_insertion_ms = $observation.stop_to_observed_insertion_ms
+                        }
+                    })
+                }
+            })
+        }
+        $publicReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $output 'daily-public.json') -Encoding UTF8
+    } elseif ($referenceRun) {
         foreach ($realCase in $guestResult.cases | Where-Object status -EQ 'PASS') {
             $count = if ($realCase.scenario -in @('real-notepad', 'native-notepad')) { $RealRepeats } else { $externalRepeats }
             if ($count -gt 1 -and (
@@ -313,6 +454,9 @@ exit $LASTEXITCODE
         $nativeCase = $guestResult.cases[0]
         $nativeTrials = if ($RealRepeats -gt 1) { $nativeCase.trials } else { @($nativeCase) }
         $first = $nativeTrials[0]
+        if ($NativeColdInstaller -and $nativeCase.cold_download_sha256 -ne $source.sha256) {
+            throw 'Cold model download digest did not match the catalog.'
+        }
         if ($nativeCase.native_model -ne $NativeModel -or $nativeCase.native_worker_reaped -ne $true -or
                 -not $first.native_worker_pid -or -not $first.native_worker_started -or
                 -not $first.application_pid -or @($nativeTrials | Where-Object {
@@ -422,17 +566,19 @@ exit $LASTEXITCODE
                         Stop-ScheduledTask -TaskName $task
                     }
                     $appPath = Join-Path $root 'local-voice-input.exe'
+                    $installedAppPath = Join-Path $root 'installed\local-voice-input.exe'
                     $entry = Join-Path $root 'scripts\vm_insertion_smoke.py'
                     $userSid = (Get-LocalUser -Name $userName).SID.Value
                     $fixtureProfiles = Join-Path $root 'target-profiles'
                     $terminalEntry = Join-Path $root 'scripts\windows_acceptance_terminal.py'
                     $puttyEntry = Join-Path $root 'scripts\windows_acceptance_putty.py'
                     $nativeWorker = Join-Path $root 'native-cache\runtime-0.10.1\speech.exe'
+                    $bundledWorker = Join-Path $root 'installed\speech-cpp\runtime-0.10.1\speech.exe'
                     $findRunProcesses = {
                         Get-CimInstance Win32_Process -Filter "Name='local-voice-input.exe' OR Name='python.exe' OR Name='uv.exe' OR Name='speech.exe'" |
                             Where-Object {
-                                $_.ExecutablePath -eq $appPath -or (
-                                    $_.ExecutablePath -eq $nativeWorker -and
+                                $_.ExecutablePath -in @($appPath, $installedAppPath) -or (
+                                    $_.ExecutablePath -in @($nativeWorker, $bundledWorker) -and
                                     (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $userSid) -or (
                                     $_.CommandLine -and (
                                         $_.CommandLine.IndexOf($entry, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or

@@ -40,6 +40,7 @@ MOCK_NOTEPAD = 'mock-notepad'
 REAL_NOTEPAD = 'real-notepad'
 NATIVE_NOTEPAD = 'native-notepad'
 NATIVE_PROFILE = 'org.localvoice.input.eval-native'
+COLD_NATIVE_PROFILE = 'org.localvoice.input.eval-cold'
 NATIVE_MODEL = 'qwen3-asr-0.6b'
 NATIVE_MODELS = {
     NATIVE_MODEL: (NATIVE_PROFILE, 'Qwen3-ASR-0.6B-Q8_0.gguf'),
@@ -86,7 +87,7 @@ class ScenarioEvidenceError(EvidenceError):
 
 
 def profile_settings(path, device, recording_mode='toggle', *, mock_insertion=False, real_notepad=False,
-                     mock_on_real_profile=False, native_model=None):
+                     mock_on_real_profile=False, native_model=None, cold_native=False):
     if recording_mode not in ('toggle', 'hold'):
         raise EvidenceError('unknown recording mode')
     with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
@@ -100,7 +101,7 @@ def profile_settings(path, device, recording_mode='toggle', *, mock_insertion=Fa
     backends = ('mock',) if mock_insertion and not mock_on_real_profile else (
         'speech-cpp', 'faster-whisper', 'sherpa-onnx', 'transformers-asr')
     if (settings.get('asrBackend') not in backends
-            or ((mock_insertion or real_notepad or native_model) and settings.get('offlineOnly') is not True)
+            or ((mock_insertion or real_notepad or native_model) and settings.get('offlineOnly') is not (not cold_native))
             or ((real_notepad or mock_on_real_profile) and (settings.get('asrBackend') != 'faster-whisper'
                                   or settings.get('asrDevice') != 'cpu'
                                   or any(settings.get(key) is not False for key in (
@@ -597,6 +598,19 @@ def delivery_digest(text):
     return hashlib.sha256(text.replace('\r\n', '\n').replace('\r', '\n').encode('utf-8')).hexdigest()
 
 
+def repeated_delivery(text, proof):
+    """Identify two or more exact copies of the worker's output."""
+    if proof is None or type(proof.get('delivery_chars')) is not int:
+        return False
+    size = proof['delivery_chars']
+    remaining = text.replace('\r\n', '\n').replace('\r', '\n')
+    copies = 0
+    while size > 0 and len(remaining) >= size and delivery_digest(remaining[:size]) == proof['delivery_sha256']:
+        copies += 1
+        remaining = remaining[size:].lstrip()
+    return copies > 1 and not remaining
+
+
 def read_real_proof(path):
     try:
         proof = json.loads(path.read_text(encoding='utf-8'))
@@ -779,9 +793,10 @@ def _run_scenario(scenario, *, api, primary, secondary, reader, player, item, ho
     first_confirmed_at = None
     seen_native_text = {}
     permitted_changes = (MOCK_PREFIX + mock_text + MOCK_SUFFIX,) if scenario in CLIPBOARD_GUARDS else ()
+    duplicate_delivery = False
 
     def monitor_receiver():
-        nonlocal receiver_violation, secondary_violation, proof, first_confirmed_at
+        nonlocal receiver_violation, secondary_violation, proof, first_confirmed_at, duplicate_delivery
         secondary_violation |= bool(secondary.read())
         if native_notepad:
             text = primary.read()
@@ -799,6 +814,7 @@ def _run_scenario(scenario, *, api, primary, secondary, reader, player, item, ho
                     if first_confirmed_at is None:
                         first_confirmed_at = observed_at
                 else:
+                    duplicate_delivery |= repeated_delivery(text, proof)
                     receiver_violation = True
         elif scenario in (*MOCK_RECEIVERS, *VM_CLASSIC_TERMINALS, *CLIPBOARD_GUARDS):
             if normal_matrix:
@@ -921,6 +937,8 @@ def _run_scenario(scenario, *, api, primary, secondary, reader, player, item, ho
         proof = proof or read_real_proof(real_proof)
         exact = bool(proof and first and delivery_digest(first) == proof['delivery_sha256'] and not second)
         result = {'status': 'PASS' if exact else 'FAIL', 'exact_receiver_match': exact,
+                  'duplicate_delivery': (duplicate_delivery or repeated_delivery(first, proof)
+                                         if proof and type(proof.get('delivery_chars')) is int else None),
                   'stop_to_observed_insertion_ms': (first_confirmed_at - stop_at) * 1000
                   if exact and first_confirmed_at is not None else None}
         if exact and take['outcome'] not in DELIVERY_OUTCOMES:
@@ -1041,12 +1059,15 @@ def main(argv=None):
     real_mode.add_argument('--real-case', choices=tuple(REAL_RECEIVERS))
     real_mode.add_argument('--native-notepad', action='store_true')
     parser.add_argument('--native-model', choices=NATIVE_MODELS, help=argparse.SUPPRESS)
+    parser.add_argument('--cold-native', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--worker-proof', type=Path)
     args = parser.parse_args(argv)
     if args.native_model and not args.native_notepad:
         parser.error('--native-model requires --native-notepad')
     if args.native_notepad:
         args.native_model = args.native_model or NATIVE_MODEL
+    if args.cold_native and args.native_model != NATIVE_MODEL:
+        parser.error('--cold-native requires the bundled native Qwen lane')
     expects_hold = (args.mock_insertion and args.scenario is not None and len(args.scenario) == 1
                     and args.scenario[0] in HELD_WORKER_GUARDS)
     if bool(args.inflight_proof) != expects_hold:
@@ -1077,7 +1098,7 @@ def main(argv=None):
     if not args.real_case and args.worker_proof is not None:
         parser.error('--worker-proof requires a real case')
     if args.native_notepad:
-        profile_name, _ = NATIVE_MODELS[args.native_model]
+        profile_name = COLD_NATIVE_PROFILE if args.cold_native else NATIVE_MODELS[args.native_model][0]
         expected_profile = Path(os.environ.get('APPDATA', '')) / profile_name / 'local-voice-input.sqlite3'
         if (args.mock_insertion or args.scenario or args.target != 'native' or args.recording_mode != 'toggle'
                 or args.profile_db.resolve() != expected_profile.resolve()):
@@ -1114,7 +1135,8 @@ def main(argv=None):
     def read_profile():
         return profile_settings(args.profile_db, args.microphone_id, args.recording_mode,
                                 mock_insertion=args.mock_insertion, real_notepad=bool(args.real_case),
-                                mock_on_real_profile=args.mock_on_real_profile, native_model=args.native_model)
+                                mock_on_real_profile=args.mock_on_real_profile, native_model=args.native_model,
+                                cold_native=args.cold_native)
 
     profile = read_profile()
     hotkey = parse_hotkey(profile['hotkey'])
@@ -1234,7 +1256,7 @@ def main(argv=None):
                         real_proof=args.worker_proof, mock_text=mock_text, normal_matrix=matrix,
                         inflight_proof=args.inflight_proof,
                         clipboard_fixture=clipboard_fixture,
-                        timeout=90 if args.real_case or args.native_notepad else (
+                        timeout=900 if args.cold_native else 90 if args.real_case or args.native_notepad else (
                             15 if args.mock_insertion else 60))
                     if terminal_clipboard and result['status'] == 'PASS':
                         contents = terminal_clipboard.read()

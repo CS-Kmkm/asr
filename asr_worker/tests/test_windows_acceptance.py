@@ -106,6 +106,36 @@ class AcceptanceTests(unittest.TestCase):
                 with self.subTest(profile=profile.parent.name), self.assertRaises(module.EvidenceError):
                     module.profile_settings(profile, mic, native_model=haas)
 
+    def test_daily_schedule_and_fixed_denominators(self):
+        categories = ['ja-short', 'ja-long', 'ja-en'] * 4
+        items = [{'id': str(i), 'daily_category': category, 'audio_sha256': str(i)}
+                 for i, category in enumerate(categories)]
+        self.assertEqual(vm_smoke.daily_items({'items': items}), [str(i) for i in range(12)])
+        with self.assertRaises(ValueError):
+            vm_smoke.daily_items({'items': items[:9]})
+        with self.assertRaises(ValueError):
+            vm_smoke.daily_items({'items': [*items[:-1], items[0]]})
+        rows = [
+            {'status': status, 'acceptance': {'results': [{
+                'duplicate_delivery': duplicate, 'stop_to_observed_insertion_ms': latency,
+            }]}}
+            for status, duplicate, latency in [('PASS', False, 100), ('FAIL', True, None),
+                                                ('BLOCKED', None, None), ('PASS', False, 300)]
+        ]
+        result = vm_smoke.daily_summary(rows, 12)
+        self.assertEqual((result['planned'], result['attempted'], result['insertions']), (12, 4, 2))
+        self.assertEqual((result['insertion_rate'], result['duplicate_rate']), (2 / 12, 1 / 3))
+        self.assertEqual((result['p50_ms'], result['p95_ms']), (200, 290))
+
+    def test_duplicate_detection_requires_repeated_worker_output(self):
+        text = '日本語\nEnglish'
+        proof = {'delivery_sha256': module.delivery_digest(text), 'delivery_chars': len(text)}
+        self.assertTrue(module.repeated_delivery(text + text, proof))
+        self.assertTrue(module.repeated_delivery(text + '\r\n' + text, proof))
+        self.assertFalse(module.repeated_delivery(text + ' other output', proof))
+        self.assertFalse(module.repeated_delivery(text, proof))
+        self.assertFalse(module.repeated_delivery(text + text, None))
+
     def test_fixed_matrix_schedule_covers_each_condition_and_excludes_warmup(self):
         cases = []
         nonces = set()
