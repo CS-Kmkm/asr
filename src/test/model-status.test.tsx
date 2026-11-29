@@ -87,6 +87,39 @@ test("Setup requires a ready model and renders preparation progress", () => {
   expect((screen.getByRole("button", { name: "Finish setup" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("Setup shows the selected local model and retries its load on the same page", () => {
+  const onLoadModel = vi.fn();
+  const props = { settings: { ...defaultSettings, asrBackend: "speech-cpp" as const, modelId: "haas-ja-v1.0" }, devices: [], gpu: null, gpuChecking: false, onSettingsChange: vi.fn(), onConfigureModel: vi.fn(), onDiagnoseGpu: vi.fn(), onFinish: vi.fn(), onLoadModel };
+  const model: ModelStatus = { modelId: "haas-ja-v1.0", quantization: "4bit", installed: false, state: "error", detail: "" };
+  const view = render(<I18nProvider language="en"><SetupPage {...props} model={model} /></I18nProvider>);
+  expect(screen.getByText("Haas-ja-v1.0 · Local only")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("Model error");
+  expect(screen.getByText("Model options").closest("details")).toHaveProperty("open", false);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(onLoadModel).toHaveBeenCalledOnce();
+
+  view.rerender(<I18nProvider language="en"><SetupPage {...props} modelReady model={{ ...model, state: "ready" }} /></I18nProvider>);
+  expect(screen.getByRole("status").textContent).toBe("Ready");
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Finish setup" })).toHaveProperty("disabled", false);
+});
+
+test("Setup identifies the configured speech API model and shows only its host", () => {
+  const settings = { ...defaultSettings, offlineOnly: false, asrBackend: "openai-compatible" as const, modelId: "custom-speech", apiBaseUrl: "http://127.0.0.1:8080/v1?token=fixture" };
+  const onOpenPrivacy = vi.fn();
+  const view = (current: typeof settings) => <I18nProvider language="en"><SetupPage settings={current} devices={[]} gpu={null} gpuChecking={false}
+    onSettingsChange={vi.fn()} onConfigureModel={vi.fn()} onOpenPrivacy={onOpenPrivacy} onDiagnoseGpu={vi.fn()} onFinish={vi.fn()} onLoadModel={vi.fn()} /></I18nProvider>;
+  const page = render(view(settings));
+  expect(screen.getByText("custom-speech · API connection 127.0.0.1:8080")).toBeTruthy();
+  expect(screen.queryByText(/token=fixture/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Prepare API connection" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Cloud consent required");
+  fireEvent.click(screen.getByRole("button", { name: "Review consent" }));
+  expect(onOpenPrivacy).toHaveBeenCalledOnce();
+  page.rerender(view({ ...settings, cloudConsents: [`asr:${settings.apiBaseUrl}`] }));
+  expect(screen.getByRole("button", { name: "Prepare API connection" })).toBeTruthy();
+});
+
 test("Models distinguishes loading, ready, error and not loaded and offers Retry", () => {
   const props = { settings: defaultSettings, gpu: null, asrBackendOptions: [], modelLoading: false, onConfigureModel: vi.fn(), onSaveCustomModel: async () => true, onDiagnoseGpu: vi.fn() };
   const view = render(<I18nProvider language="en"><ModelsPage {...props} /></I18nProvider>);

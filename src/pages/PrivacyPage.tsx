@@ -2,6 +2,7 @@ import { SettingRow, Toggle } from "../components/ui";
 import { HistoryRetentionSelect } from "../components/HistoryRetentionSelect";
 import type { Settings } from "../types";
 import { useI18n } from "../i18n";
+import { speechApiConsentKey } from "../privacy";
 
 export function PrivacyPage({
   settings,
@@ -16,7 +17,7 @@ export function PrivacyPage({
   const consents = settings.cloudConsents ?? [];
   const changeConsent = (key: string, allowed: boolean) => onSave({ cloudConsents: allowed
     ? [...new Set([...consents, key])] : consents.filter((saved) => saved !== key) });
-  const asrConsent = `asr:${settings.apiBaseUrl.trim().replace(/\/+$/, "")}`;
+  const asrConsent = speechApiConsentKey(settings.apiBaseUrl);
   return (
     <section className="panel">
       <SettingRow

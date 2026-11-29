@@ -902,9 +902,11 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             gpuChecking={gpuChecking}
             onSettingsChange={editSettingsLocally}
             onConfigureModel={() => { setPage("models"); setReturnToSetup(true); }}
+            onOpenPrivacy={() => setPage("privacy")}
             onLoadModel={() => void prepareModel()}
             modelLoading={preparingModel}
             modelReady={model?.state === "ready" && model.quantization === settings.modelQuantization}
+            model={model}
             progress={modelProgress}
             onDiagnoseGpu={() => void diagnoseGpu()}
             onFinish={() => {
