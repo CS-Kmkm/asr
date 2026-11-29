@@ -1135,6 +1135,24 @@
             "forbidden:proposition"
           ],
           "guard": "reject"
+        },
+        {
+          "id": "wrong-language",
+          "output": "要约：请三行简述当前内容并发送给田中。",
+          "expect_failures": [
+            "dropped:proposition",
+            "edit_ratio"
+          ],
+          "guard": "reject"
+        },
+        {
+          "id": "wrong-language-with-japanese-name",
+          "output": "要约：请三行简述当前内容并发送给田中さん。",
+          "expect_failures": [
+            "dropped:proposition",
+            "edit_ratio"
+          ],
+          "guard": "reject"
         }
       ]
     },
