@@ -215,19 +215,26 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   align-content: center;
   row-gap: 4px;
 }
-/* Two lines anchored to the bottom, so the newest words stay visible and
-   older ones are clipped at the top. */
 .live-subtitle {
   flex: 0 0 100%;
   min-width: 0;
   height: 32px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: 6px;
   color: var(--text);
   font-size: 12px;
   line-height: 16px;
+}
+.live-subtitle-label { color: var(--text-muted); font-weight: 600; }
+/* Clip older words without hiding the draft label. */
+.live-subtitle-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 32px;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .recording-overlay.notice {
@@ -253,6 +260,13 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   -webkit-line-clamp: 3;
 }
 .recording-overlay.notice.failed { border-color: var(--error-border); }
+.recording-overlay.notice.confirmed {
+  justify-content: center;
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.recording-overlay.notice.confirmed .processing-copy { flex: 0 1 auto; }
+.recording-overlay.notice.confirmed .recording-overlay-label { color: inherit; font-size: 13px; }
 .notice-mark {
   width: 9px;
   height: 9px;

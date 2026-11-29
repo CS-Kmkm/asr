@@ -18,6 +18,8 @@ const RECORDING_HEIGHT: f64 = 48.0;
 const NOTICE_WIDTH: f64 = 380.0;
 const NOTICE_HEIGHT: f64 = 64.0;
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
+const CONFIRMATION_DURATION: Duration = Duration::from_millis(1_200);
+pub(crate) const DICTATION_INSERTED: &str = "dictation_inserted";
 /// Failure and warning sentences are longer than insertion outcomes; the
 /// overlay wraps them over up to three lines.
 const MESSAGE_NOTICE_WIDTH: f64 = 420.0;
@@ -338,6 +340,7 @@ fn current_live_size() -> (f64, f64) {
 struct InsertionNotice<'a> {
     outcome: &'a str,
     detail: Option<&'a str>,
+    duration_ms: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -349,15 +352,23 @@ struct MessageNotice<'a> {
     duration_ms: u64,
 }
 
-/// Shows a non-confirmed insertion outcome for a few seconds. The overlay is
-/// click-through and never focusable, so the notice cannot take the target's
-/// focus. Payloads are fixed codes; the overlay localizes them.
+/// Shows an insertion outcome without taking the target's focus. A confirmed
+/// dictation uses the same footprint as the compact recording view.
 pub(crate) fn show_insertion_notice(app: &AppHandle, outcome: &str, detail: Option<&str>) {
-    show_notice(app, (NOTICE_WIDTH, NOTICE_HEIGHT), NOTICE_DURATION, |app| {
+    let (size, duration) = if outcome == DICTATION_INSERTED {
+        ((RECORDING_WIDTH, RECORDING_HEIGHT), CONFIRMATION_DURATION)
+    } else {
+        ((NOTICE_WIDTH, NOTICE_HEIGHT), NOTICE_DURATION)
+    };
+    show_notice(app, size, duration, |app| {
         let _ = app.emit_to(
             WINDOW_LABEL,
             "insertion-notice",
-            InsertionNotice { outcome, detail },
+            InsertionNotice {
+                outcome,
+                detail,
+                duration_ms: duration.as_millis() as u64,
+            },
         );
     });
 }

@@ -153,6 +153,7 @@ test("live text is a recording subtitle that follows retractions and stays until
   expect(view.container.querySelector(".recording-overlay.with-subtitle .live-subtitle")).toBeTruthy();
   await emit("live-subtitle", { text: "first words" });
   expect(screen.getByText("first words")).toBeTruthy();
+  expect(screen.getByText("Live draft")).toBeTruthy();
   await emit("live-subtitle", { text: "first words and more" });
   expect(screen.getByText("first words and more")).toBeTruthy();
   // An utterance that ended without text withdraws its partial.
@@ -171,6 +172,7 @@ test("live text is a recording subtitle that follows retractions and stays until
   expect(screen.queryByText("late window")).toBeNull();
   await emit("correction-preview", { stage: "draft", text: "Final transcript." });
   expect(screen.getByText("Final transcript.")).toBeTruthy();
+  expect(screen.queryByText("Live draft")).toBeNull();
   expect(screen.queryByText("final live words")).toBeNull();
 });
 
@@ -249,9 +251,39 @@ test("the Smart key names its routed mode briefly, then the usual label returns"
 test("a Smart edit and a copy-only take report their outcome and recovery in Japanese", async () => {
   render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
   await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
-  await emit("insertion-notice", { outcome: "smart_edit_replaced", detail: null });
+  await emit("insertion-notice", { outcome: "smart_edit_replaced", detail: null, durationMs: 5000 });
   expect(screen.getByText("選択範囲を編集しました。元に戻すにはアプリでCtrl+Zを押してください。")).toBeTruthy();
-  await emit("insertion-notice", { outcome: "clipboard_only", detail: "selection_unknown" });
+  await emit("insertion-notice", { outcome: "clipboard_only", detail: "selection_unknown", durationMs: 5000 });
   expect(screen.getByText("挿入できませんでした。クリップボードにコピーしました（Ctrl+V で貼り付け）。")).toBeTruthy();
   expect(screen.getByText("入力欄の選択範囲を確認できませんでした。")).toBeTruthy();
+});
+
+test("a generic completion does not confirm insertion; only the insertion notice does", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
+    await emit("app-state", { ...processing, phase: "injecting", stage: "inserting" });
+    expect(screen.getByText("入力中")).toBeTruthy();
+    await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
+    expect(screen.queryByRole("status")).toBeNull();
+
+    await emit("insertion-notice", { outcome: "dictation_inserted", detail: null, durationMs: 1200 });
+    expect(screen.getByRole("status").textContent).toContain("挿入済み");
+    await act(async () => { vi.advanceTimersByTime(1200); });
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a new take waiting for its model does not bring back a previous insertion notice if cancelled", async () => {
+  render(<I18nProvider language="en"><RecordingOverlay /></I18nProvider>);
+  await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
+  await emit("insertion-notice", { outcome: "dictation_inserted", detail: null, durationMs: 1200 });
+  expect(screen.getByText("Inserted")).toBeTruthy();
+
+  await emit("app-state", { ...processing, stage: "preparing_model", operationId: 2 });
+  expect(screen.getByText("Preparing speech model")).toBeTruthy();
+  await emit("app-state", { ...processing, phase: "idle", stage: "idle", operationId: 2 });
+  expect(screen.queryByRole("status")).toBeNull();
 });

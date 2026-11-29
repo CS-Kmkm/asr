@@ -467,6 +467,7 @@ const en = {
   "The draft stayed in the field; the final text was copied (Ctrl+V to paste).": "The draft stayed in the field; the final text was copied (Ctrl+V to paste).",
   "The live draft could not be confirmed. The final text is shown in the app window.": "The live draft could not be confirmed. The final text is shown in the app window.",
   "Inserted": "Inserted",
+  "Live draft": "Live draft",
   "Inserted (live)": "Inserted (live)",
   "Clipboard only": "Clipboard only",
   "Insertion unverified": "Insertion unverified",
@@ -1018,6 +1019,7 @@ const ja: Record<keyof typeof en, string> = {
   "The draft stayed in the field; the final text was copied (Ctrl+V to paste).": "下書きが入力欄に残っています。最終テキストはクリップボードにコピーしました（Ctrl+V で貼り付け）。",
   "The live draft could not be confirmed. The final text is shown in the app window.": "ライブ入力の下書きを確認できませんでした。最終テキストはアプリの画面に表示しています。",
   "Inserted": "挿入済み",
+  "Live draft": "認識中の下書き",
   "Inserted (live)": "挿入済み（ライブ）",
   "Clipboard only": "クリップボードのみ",
   "Insertion unverified": "挿入未確認",
@@ -1128,6 +1130,7 @@ const catalogs = { en, ja } satisfies Record<UiLanguage, Record<keyof typeof en,
 
 // Fixed insertion outcome and reason codes from the backend.
 export const insertionOutcomeNotices: Record<string, MessageKey> = {
+  dictation_inserted: "Inserted",
   clipboard_only: "Not inserted. Copied to the clipboard (Ctrl+V to paste).",
   paste_unverified: "Insertion could not be confirmed. Check the target field.",
   smart_edit_replaced: "Selection edited. Press Ctrl+Z in the app to undo.",
