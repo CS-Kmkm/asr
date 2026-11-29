@@ -726,7 +726,7 @@ test("Finish setup cannot save before stored settings are known", async () => {
   render(<App />);
   await navigate("Setup");
   const finish = await screen.findByRole("button", { name: "Finish setup" });
-  await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+  expect(finish).toHaveProperty("disabled", true);
   fireEvent.click(finish);
   expect(updateSettings).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Finish setup" })).toBeTruthy();
