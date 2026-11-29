@@ -21,6 +21,10 @@
     "code": "speech_cpp_artifact_invalid",
     "ja": "音声モデルの検証に失敗しました。既存ファイルは保持しています。faster-whisperに切り替えるか、speech.cppのキャッシュを確認してください。"
   },
+  "The speech model cache is not writable. Check disk space and write access to the local speech.cpp cache, then load the model again.": {
+    "code": "speech_cpp_cache_unwritable",
+    "ja": "音声モデルのキャッシュに書き込めません。空き容量とローカルの speech.cpp キャッシュへの書き込み権限を確認し、再度モデルを読み込んでください。"
+  },
   "The Vulkan speech model could not start. Check network, disk space and GPU drivers, or select faster-whisper.": {
     "code": "speech_cpp_unavailable",
     "ja": "Vulkan音声モデルを起動できませんでした。ネットワーク・ディスク空き容量・GPUドライバーを確認するか、faster-whisperに切り替えてください。"

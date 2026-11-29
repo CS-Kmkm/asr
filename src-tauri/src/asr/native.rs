@@ -16,6 +16,7 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 pub(super) mod artifacts;
+mod download;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -265,12 +266,11 @@ impl Speech {
                 "Speech worker resources are missing",
             ));
         }
-        let mode = if self.bundled_runtime {
-            "--prepare-model-only"
-        } else {
-            "--prepare-only"
-        };
-        installer.args = vec!["-m".into(), "asr_worker.speech_cpp".into(), mode.into()];
+        installer.args = vec![
+            "-m".into(),
+            "asr_worker.speech_cpp".into(),
+            "--prepare-only".into(),
+        ];
         Ok(installer)
     }
 
@@ -524,18 +524,36 @@ async fn native_speech_transcribes_through_the_desktop_supervisor() {
     let model = std::env::var_os("ASR_NATIVE_SPEECH_MODEL")
         .map(|value| value.into_string().expect("UTF-8 native smoke model ID"))
         .unwrap_or_else(|| MODEL_ID.into());
+    let online_resources =
+        std::env::var_os("ASR_NATIVE_SPEECH_ONLINE_RESOURCES").map(PathBuf::from);
+    if let Some(resources) = &online_resources {
+        let cache = crate::model_catalog::speech_cpp_home().expect("fresh smoke cache path");
+        assert!(
+            std::env::var_os("ASR_SPEECH_CPP_HOME").is_some() && !cache.exists(),
+            "online smoke requires an explicit, absent cache directory"
+        );
+        register_bundled_runtime(resources);
+    }
     let settings = crate::types::Settings {
         asr_backend: "speech-cpp".into(),
         model_id: Some(model.clone()),
         model_quantization: "8bit".into(),
-        offline_only: true,
+        offline_only: online_resources.is_none(),
         ..Default::default()
     };
     let command = command(&settings).expect("select the opt-in native route");
     let speech = command.native.as_ref().unwrap();
+    if online_resources.is_some() {
+        assert!(speech.uses_bundled_runtime());
+    }
     let expected_model = format!("speech.cpp:{model}:Q8_0");
     let prompt = speech.accepts_prompt.then_some("安全確認");
-    let worker = JsonlTranscriber::new(command, Duration::from_secs(15), Duration::from_secs(60));
+    let load_budget = if online_resources.is_some() { 900 } else { 60 };
+    let worker = JsonlTranscriber::new(
+        command,
+        Duration::from_secs(15),
+        Duration::from_secs(load_budget),
+    );
     assert!(!worker.health().await.unwrap().loaded);
     let load_started = Instant::now();
     worker.load("8bit").await.unwrap();

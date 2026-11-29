@@ -901,6 +901,23 @@ impl JsonlTranscriber {
         if complete {
             return Ok(());
         }
+        if native.uses_bundled_runtime() {
+            let install = async {
+                native.download_model(&self.progress).await?;
+                if native.verify_artifacts(deadline, Arc::from([])).await? {
+                    return Ok(());
+                }
+                Err(AsrError::Crashed)
+            };
+            return until_cancelled(
+                tokio::time::timeout_at(deadline, install),
+                cancel,
+                interrupt,
+            )
+            .await
+            .map_err(|_| AsrError::Cancelled)?
+            .map_err(|_| AsrError::Timeout)?;
+        }
         let installer = native.installer()?;
         if let Some(provision) = &installer.provision {
             let synced = until_cancelled(
