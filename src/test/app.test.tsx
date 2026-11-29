@@ -77,6 +77,17 @@ test("browser startup renders the real Settings page without a false shortcut al
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("the skip link moves focus from navigation into the current page", async () => {
+  render(<App />);
+  await navigate("History");
+  const skip = screen.getByRole("link", { name: "Skip to content" });
+  const main = screen.getByRole("main");
+  skip.focus();
+  fireEvent.click(skip);
+  expect(document.activeElement).toBe(main);
+  expect(main.querySelector("h1")?.textContent).toBe("History");
+});
+
 test("Settings shows the inactive shortcut names when native registration failed", async () => {
   vi.mocked(getShortcutWarning).mockResolvedValue(["Voice Translate (Ctrl+Shift+Y)", "Ask Anything (Ctrl+Shift+A)"]);
   await openSettings();
