@@ -40,10 +40,9 @@ pub(crate) async fn finish(
     // The final raw-hypothesis update and every early-return draft drop can
     // inspect UIA or restore a clipboard. Keep this whole owner off runtime
     // workers, including while it awaits optional AI correction.
-    crate::live_dictation::spawn_recording_owner(async move {
+    spawn_finalization_owner(context.storage, move |storage| async move {
         let services = app.state::<crate::Services>();
         let state = app.state::<crate::state::AppState>();
-        let storage = app.state::<crate::storage::Storage>();
         finish_owned(
             PipelineContext {
                 app: &app,
@@ -58,6 +57,20 @@ pub(crate) async fn finish(
     })
     .await
     .map_err(|_| "dictation finalization task failed".to_owned())?
+}
+
+fn spawn_finalization_owner<F, Work, Result>(
+    storage: &crate::storage::Storage,
+    finish: F,
+) -> tokio::task::JoinHandle<Result>
+where
+    F: FnOnce(crate::storage::Storage) -> Work + Send + 'static,
+    Work: std::future::Future<Output = Result> + Send + 'static,
+    Result: Send + 'static,
+{
+    // This storage is scoped to the stopped take, including its checkpoint.
+    let storage = storage.clone();
+    crate::live_dictation::spawn_recording_owner(async move { finish(storage).await })
 }
 
 async fn finish_owned(
@@ -1023,6 +1036,70 @@ mod tests {
 
     fn history_rows(storage: &crate::storage::Storage) -> Vec<types::HistoryItem> {
         storage.list_history(types::HistoryFilter::All, 10).unwrap()
+    }
+
+    #[tokio::test]
+    async fn normal_finalization_consumes_the_checkpoint_before_restart() {
+        use crate::{audio::spool, storage::Storage};
+
+        for mode in [PipelineMode::Dictate, PipelineMode::Translate] {
+            for keep_audio in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let database = directory.path().join("history.sqlite");
+                let storage = Storage::open(&database).unwrap();
+                if keep_audio {
+                    keeping_audio(&storage);
+                }
+                let checkpoint = keep_audio.then(|| spool::recovery_fixture(&storage, mode));
+                let spool_bytes = checkpoint
+                    .as_ref()
+                    .map(|checkpoint| std::fs::read(&checkpoint.path).unwrap());
+                let history_storage = storage.for_recorded_history(checkpoint.clone());
+                let (path, cleanup) = temp_capture();
+                let expected_mode = if mode == PipelineMode::Translate {
+                    "translate"
+                } else {
+                    "faithful"
+                };
+                spawn_finalization_owner(&history_storage, move |scoped_storage| async move {
+                    let mut job = corrected_take_job(&scoped_storage, path, cleanup);
+                    job.history.mode = expected_mode;
+                    job.history.target_language =
+                        (mode == PipelineMode::Translate).then(|| "en".into());
+                    job.dictionary_candidate = None;
+                    job.metrics.mode = mode;
+                    queue(scoped_storage.reserve_completion(), job);
+                })
+                .await
+                .unwrap();
+                assert!(storage.drain_deferred_completions(Duration::from_secs(10)));
+                let rows = history_rows(&storage);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].mode, expected_mode);
+                assert_eq!(rows[0].has_audio, keep_audio);
+                if let Some(checkpoint) = &checkpoint {
+                    assert!(!checkpoint.path.exists());
+                    assert!(!storage
+                        .capture_spool_pending(&checkpoint.token, checkpoint.epoch)
+                        .unwrap());
+                    // Simulate a stale copy surviving the unlink: restart must
+                    // still see the committed token and never import a Retry.
+                    std::fs::write(&checkpoint.path, spool_bytes.unwrap()).unwrap();
+                }
+                drop(history_storage);
+                drop(storage);
+
+                let reopened = Storage::open(&database).unwrap();
+                spool::recover(&reopened, true);
+                let rows = history_rows(&reopened);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].mode, expected_mode);
+                assert_eq!(rows[0].has_audio, keep_audio);
+                assert!(std::fs::read_dir(reopened.capture_spool_dir())
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or_else(|error| error.kind() == std::io::ErrorKind::NotFound));
+            }
+        }
     }
 
     #[test]

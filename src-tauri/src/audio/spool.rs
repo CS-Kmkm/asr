@@ -176,6 +176,24 @@ impl Checkpoint {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn recovery_fixture(storage: &Storage, mode: PipelineMode) -> Checkpoint {
+    let epoch = storage.capture_spool_epoch().unwrap();
+    let token = "0123456789abcdef0123456789abcdef".to_owned();
+    let directory = storage.capture_spool_dir();
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(format!("capture-0-{epoch}-{token}.pcm"));
+    let mut file = File::create(&path).unwrap();
+    let context = match mode {
+        PipelineMode::Dictate => CheckpointContext::Dictate,
+        PipelineMode::Translate => CheckpointContext::Translate(*b"en"),
+        _ => panic!("fixture only supports Dictate and Translate"),
+    };
+    context.write_header(&mut file, 16_000, epoch).unwrap();
+    write_block(&mut file, &[1, 0, 2, 0]).unwrap();
+    Checkpoint { token, epoch, path }
+}
+
 pub(super) struct CaptureSpool {
     pub(super) checkpoint: Checkpoint,
     pub(super) storage: Storage,
