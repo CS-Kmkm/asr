@@ -92,7 +92,8 @@ test("Setup shows the selected local model and retries its load on the same page
   const props = { settings: { ...defaultSettings, asrBackend: "speech-cpp" as const, modelId: "haas-ja-v1.0" }, devices: [], gpu: null, gpuChecking: false, onSettingsChange: vi.fn(), onConfigureModel: vi.fn(), onDiagnoseGpu: vi.fn(), onFinish: vi.fn(), onLoadModel };
   const model: ModelStatus = { modelId: "haas-ja-v1.0", quantization: "4bit", installed: false, state: "error", detail: "" };
   const view = render(<I18nProvider language="en"><SetupPage {...props} model={model} /></I18nProvider>);
-  expect(screen.getByText("Haas-ja-v1.0 · Local only")).toBeTruthy();
+  expect(screen.getByText("Haas-ja-v1.0")).toBeTruthy();
+  expect(screen.getByText("On this device")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("Model error");
   expect(screen.getByText("Model options").closest("details")).toHaveProperty("open", false);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -110,7 +111,8 @@ test("Setup identifies the configured speech API model and shows only its host",
   const view = (current: typeof settings) => <I18nProvider language="en"><SetupPage settings={current} devices={[]} gpu={null} gpuChecking={false}
     onSettingsChange={vi.fn()} onConfigureModel={vi.fn()} onOpenPrivacy={onOpenPrivacy} onDiagnoseGpu={vi.fn()} onFinish={vi.fn()} onLoadModel={vi.fn()} /></I18nProvider>;
   const page = render(view(settings));
-  expect(screen.getByText("custom-speech · API connection 127.0.0.1:8080")).toBeTruthy();
+  expect(screen.getByText("custom-speech")).toBeTruthy();
+  expect(screen.getByText("API connection · 127.0.0.1:8080 · Cloud consent required")).toBeTruthy();
   expect(screen.queryByText(/token=fixture/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Prepare API connection" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("Cloud consent required");
@@ -118,6 +120,19 @@ test("Setup identifies the configured speech API model and shows only its host",
   expect(onOpenPrivacy).toHaveBeenCalledOnce();
   page.rerender(view({ ...settings, cloudConsents: [`asr:${settings.apiBaseUrl}`] }));
   expect(screen.getByRole("button", { name: "Prepare API connection" })).toBeTruthy();
+  expect(screen.getByText(/127.0.0.1:8080 · Cloud consent granted/)).toBeTruthy();
+});
+
+test.each([
+  ["local", [], "On this device"],
+  ["openai", ["openai"], "OpenAI · Cloud consent granted"],
+  ["gemini", [], "Gemini · Cloud consent required"],
+] as const)("Setup shows local speech and separate %s correction status", (correctionProvider, cloudConsents, correction) => {
+  render(<I18nProvider language="en"><SetupPage settings={{ ...defaultSettings, correctionProvider, cloudConsents: [...cloudConsents], textCorrectionEnabled: true }}
+    devices={[]} gpu={null} gpuChecking={false} onSettingsChange={vi.fn()} onConfigureModel={vi.fn()}
+    onDiagnoseGpu={vi.fn()} onFinish={vi.fn()} /></I18nProvider>);
+  expect(screen.getByText("Speech recognition").nextElementSibling?.textContent).toBe("On this device");
+  expect(screen.getByText("AI text correction").nextElementSibling?.textContent).toBe(correction);
 });
 
 test("Models distinguishes loading, ready, error and not loaded and offers Retry", () => {

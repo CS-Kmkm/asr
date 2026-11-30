@@ -1,5 +1,5 @@
 import catalogJson from "./asr-model-catalog.json";
-import type { AsrBackend } from "./types";
+import type { AsrBackend, ModelStatus, Settings } from "./types";
 
 export type LanguageScope = "japanese_only" | "multilingual" | "server_defined";
 export type InferenceMode = "batch" | "chunked" | "stateful_streaming";
@@ -75,6 +75,29 @@ export function availableModels(backend: AsrBackend): CatalogModel[] {
 export function isPinnedBackend(backend: AsrBackend): boolean {
   const models = availableModels(backend);
   return models.length > 0 && models.every((model) => model.modelId !== null);
+}
+
+/** Wire identity published by the native model loader (Rust model_identity). */
+export function matchesPreparedModel(settings: Settings, model: ModelStatus | null): boolean {
+  if (model?.state !== "ready" || model.quantization !== settings.modelQuantization) return false;
+  const id = settings.modelId?.trim();
+  let expected: string;
+  switch (settings.asrBackend) {
+    case "faster-whisper": expected = `faster-whisper:${id || "large-v3-turbo"}`; break;
+    case "vibevoice": expected = id || "microsoft/VibeVoice-ASR-HF"; break;
+    case "speech-cpp": {
+      const pinnedId = id || availableModels("speech-cpp")[0]?.modelId;
+      const entry = catalogEntryFor("speech-cpp", pinnedId ?? null)?.entry;
+      if (!entry?.weightFormat) return false;
+      expected = `speech.cpp:${pinnedId}:${entry.weightFormat}`;
+      break;
+    }
+    case "sherpa-onnx": expected = `sherpa-onnx:${id || "reazonspeech-k2-v2"}`; break;
+    case "transformers-asr": expected = `transformers-asr:${id || "qwen3-asr-0.6b"}`; break;
+    case "openai-compatible": expected = settings.qwenDemoStreaming ? "qwen-demo:unverified"
+      : `openai-compatible:${id || "gpt-4o-mini-transcribe"}`; break;
+  }
+  return model.modelId === expected;
 }
 
 /**

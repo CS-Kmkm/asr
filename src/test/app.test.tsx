@@ -61,6 +61,7 @@ beforeEach(() => {
   vi.mocked(listHistoryPage).mockReset().mockImplementation(async (filter, options) => ({ items: await listHistory(filter, options), retainedIds: options?.knownIds ?? [] }));
   vi.mocked(getGpuDiagnostics).mockResolvedValue({ status: "unavailable", adapterName: null, driverVersion: null, memoryTotalMb: null, recommendation: "" });
   vi.mocked(getModelStatus).mockResolvedValue({ modelId: null, quantization: "4bit", installed: false, state: "not_configured", detail: "" });
+  vi.mocked(loadModel).mockReset().mockResolvedValue({ modelId: "mock", quantization: "4bit", installed: true, state: "ready", detail: "" });
   vi.mocked(getProviderCredentials).mockResolvedValue([]);
   vi.spyOn(window, "confirm").mockReturnValue(true);
 });
@@ -404,6 +405,49 @@ test("Setup offers a return from Models until the user navigates elsewhere", asy
   expect(screen.queryByRole("button", { name: /Back to setup/ })).toBeNull();
 });
 
+test("first-run API consent returns to Setup for model preparation and completion", async () => {
+  settings = { ...settings, setupComplete: false, asrBackend: "openai-compatible", apiBaseUrl: "https://api.example.test/v1" };
+  vi.mocked(getSettings).mockResolvedValue({ settings, revision: 1 });
+  let revision = 1;
+  vi.mocked(updateSettings).mockImplementation(async (patch) => {
+    settings = { ...settings, ...patch };
+    return { settings, revision: ++revision };
+  });
+  vi.mocked(loadModel).mockResolvedValueOnce({ modelId: "openai-compatible:gpt-4o-mini-transcribe", quantization: "4bit", installed: true, state: "ready", detail: "" });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Setup", level: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Review consent" }));
+  const consent = await screen.findByRole("switch", { name: "Cloud speech provider" });
+  fireEvent.click(consent);
+  await waitFor(() => expect(consent.getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(screen.getByRole("button", { name: /Back to setup/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Prepare API connection" }));
+  const finish = screen.getByRole("button", { name: "Finish setup" });
+  await waitFor(() => expect(finish).toHaveProperty("disabled", false));
+  fireEvent.click(finish);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Finish setup" })).toBeNull());
+});
+
+test("Setup cannot finish after a different model was saved and failed to load", async () => {
+  settings.setupComplete = false;
+  settings.customModels = [{ asrBackend: "faster-whisper", modelId: "alternate" }];
+  vi.mocked(getModelStatus).mockResolvedValue({ modelId: "faster-whisper:large-v3-turbo", quantization: "4bit", installed: true, state: "ready", detail: "" });
+  vi.mocked(updateSettings).mockImplementationOnce(async (patch) => ({ settings: { ...settings, ...patch }, revision: 2 }));
+  const loading = deferred<Awaited<ReturnType<typeof loadModel>>>();
+  vi.mocked(loadModel).mockReturnValueOnce(loading.promise);
+  render(<App />);
+  await screen.findByText("Ready", { selector: "[role=status]" });
+  fireEvent.click(screen.getByRole("button", { name: "Configure model" }));
+  const choice = await screen.findByRole("option", { name: /alternate/ });
+  fireEvent.change(choice.closest("select")!, { target: { value: (choice as HTMLOptionElement).value } });
+  fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
+  await waitFor(() => expect(loadModel).toHaveBeenCalledWith("alternate", "4bit"));
+  await act(async () => loading.reject(new Error("load failed")));
+  fireEvent.click(screen.getByRole("button", { name: /Back to setup/ }));
+  expect(screen.getByRole("button", { name: "Finish setup" })).toHaveProperty("disabled", true);
+  expect(screen.getByText("Load the selected speech model to finish setup.")).toBeTruthy();
+});
+
 test("model configuration and unsaved API key drafts survive settings category changes", async () => {
   vi.mocked(getProviderCredentials).mockResolvedValue([
     { provider: "openai", alias: settings.openaiApiKeyEnvVar, source: "missing", storeAvailable: true },
@@ -715,7 +759,7 @@ test("the first settings event routes unfinished setup once", async () => {
 
 test("Finish setup navigates only after a successful persisted save", async () => {
   settings.setupComplete = false;
-  vi.mocked(getModelStatus).mockResolvedValue({ modelId: "mock", quantization: settings.modelQuantization, installed: true, state: "ready", detail: "" });
+  vi.mocked(getModelStatus).mockResolvedValue({ modelId: "faster-whisper:large-v3-turbo", quantization: settings.modelQuantization, installed: true, state: "ready", detail: "" });
   const save = deferred<SettingsSnapshot>();
   vi.mocked(updateSettings).mockRejectedValueOnce(new Error("save failed")).mockReturnValueOnce(save.promise);
   render(<App />);
@@ -813,7 +857,7 @@ test("custom model creation waits for queued settings and preserves their values
 test("failed Finish retains unsaved microphone selection for the next attempt", async () => {
   settings.setupComplete = false;
   settings.microphoneId = "previous-microphone";
-  vi.mocked(getModelStatus).mockResolvedValue({ modelId: "mock", quantization: "4bit", installed: true, state: "ready", detail: "" });
+  vi.mocked(getModelStatus).mockResolvedValue({ modelId: "faster-whisper:large-v3-turbo", quantization: "4bit", installed: true, state: "ready", detail: "" });
   vi.mocked(updateSettings).mockRejectedValueOnce(new Error("save failed"));
   render(<App />);
   const finish = await screen.findByRole("button", { name: "Finish setup" });
