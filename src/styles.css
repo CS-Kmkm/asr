@@ -282,6 +282,9 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   line-height: 15px;
 }
 .notice.failed .recording-overlay-label { color: var(--error); }
+.insertion-recovery { display: grid; justify-items: center; gap: 2px; flex: 0 0 auto; }
+.insertion-recovery button { padding: 5px 8px; font-size: 12px; }
+.insertion-recovery span { color: var(--text-muted); font-size: 10px; }
 .recording-overlay.notice.sent { border-color: var(--accent-border); }
 .notice.sent .notice-mark { background: var(--accent); }
 .notice.sent .recording-overlay-label { color: var(--accent-strong); }

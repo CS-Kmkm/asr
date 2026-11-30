@@ -232,10 +232,11 @@ pub(crate) async fn finish(
         {
             emit_status(app, kind, message);
         }
-        recording_overlay::show_insertion_notice(
+        recording_overlay::show_failed_insertion(
             app,
-            injection::notice_outcome(insertion_label, clipboard_lost),
             Some(failure_detail.code()),
+            clipboard_lost,
+            operation_id,
         );
         report_temp_cleanup(app, &mut artifact_cleanup);
         return Err(EDIT_CLIPBOARD_UNAVAILABLE.into());

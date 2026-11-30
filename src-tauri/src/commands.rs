@@ -3799,6 +3799,39 @@ pub(crate) fn copy_to_clipboard(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) async fn copy_failed_insertion(
+    operation_id: u64,
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+) -> Result<(), String> {
+    let unavailable = || "the failed insertion result is no longer available".to_owned();
+    if !recording_overlay::offers_recovery(operation_id) {
+        return Err(unavailable());
+    }
+    // A click can arrive as the failed take is releasing its lifecycle.
+    // Wait briefly for that release, then recheck the replaced/expired notice.
+    let mut phase = services.lifecycle.subscribe_phase();
+    drop(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            phase.wait_for(|phase| *phase == PipelinePhase::Idle),
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?,
+    );
+    services
+        .lifecycle
+        .while_idle(|| {
+            if !recording_overlay::offers_recovery(operation_id) {
+                return Err(unavailable());
+            }
+            copy_to_clipboard(state.failed_result(operation_id).ok_or_else(unavailable)?)
+        })
+        .ok_or_else(unavailable)?
+}
+
+#[tauri::command]
 pub(crate) fn get_ask_answer(
     services: State<'_, Services>,
 ) -> Result<Option<answer_panel::AnswerPayload>, String> {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cancelRecording, cycleVoiceTranslationTarget } from "../api";
+import { cancelRecording, copyFailedInsertion, cycleVoiceTranslationTarget } from "../api";
 import { insertionDetailLabels, insertionOutcomeNotices, isAppMessage, translateAppMessage, useI18n, type MessageKey } from "../i18n";
 import type { AppState, AudioLevel, LiveSubtitle } from "../types";
 
@@ -36,6 +36,7 @@ interface InsertionNoticeEvent {
   outcome: string;
   detail: string | null;
   durationMs: number;
+  recoveryOperationId: number | null;
 }
 
 // A failure or warning sentence from the backend, shown while the main
@@ -79,6 +80,29 @@ function compactOverlayPreview(text: string): string {
   return characters.length > OVERLAY_PREVIEW_CHARS
     ? `…${characters.slice(-OVERLAY_PREVIEW_CHARS).join("")}`
     : characters.join("");
+}
+
+function InsertionRecovery({ operationId }: { operationId: number }) {
+  const { t } = useI18n();
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+
+  async function copy() {
+    setCopyState("copying");
+    try {
+      await copyFailedInsertion(operationId);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+
+  return <div className="insertion-recovery">
+    <button className="secondary" type="button" disabled={copyState === "copying" || copyState === "copied"} onClick={() => void copy()}>
+      {t(copyState === "copied" ? "Copied" : "Copy result")}
+    </button>
+    {copyState === "copied" && <span>{t("Paste with Ctrl+V")}</span>}
+    {copyState === "failed" && <span>{t("Copy failed")}</span>}
+  </div>;
 }
 
 export function RecordingOverlay() {
@@ -228,6 +252,7 @@ export function RecordingOverlay() {
           <span className="recording-overlay-label">{outcomeKey ? t(outcomeKey) : notice.outcome}</span>
           {notice.detail && <span className="notice-detail">{detailKey ? t(detailKey) : notice.detail}</span>}
         </div>
+        {failed && typeof notice.recoveryOperationId === "number" && <InsertionRecovery key={notice.recoveryOperationId} operationId={notice.recoveryOperationId} />}
       </div>
     );
   }
