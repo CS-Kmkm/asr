@@ -4,7 +4,7 @@ import { AskAnswerPanel } from "../windows/AskAnswerPanel";
 import { RecordingOverlay } from "../windows/RecordingOverlay";
 import { I18nProvider, translateAppMessage } from "../i18n";
 import { listen } from "@tauri-apps/api/event";
-import { copyToClipboard, dismissAskAnswer, getAskAnswer } from "../api";
+import { copyFailedInsertion, copyToClipboard, dismissAskAnswer, getAskAnswer } from "../api";
 import type { AppState } from "../types";
 
 const transport = vi.hoisted(() => ({ handlers: new Map<string, (event: { payload: unknown }) => void>(), stopped: vi.fn() }));
@@ -12,11 +12,12 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name, handler) =>
   transport.handlers.set(name, handler);
   return () => { if (transport.handlers.get(name) === handler) transport.handlers.delete(name); transport.stopped(name); };
 }) }));
-vi.mock("../api", () => ({ copyToClipboard: vi.fn(), dismissAskAnswer: vi.fn(), getAskAnswer: vi.fn(), cancelRecording: vi.fn(), cycleVoiceTranslationTarget: vi.fn() }));
+vi.mock("../api", () => ({ copyFailedInsertion: vi.fn(), copyToClipboard: vi.fn(), dismissAskAnswer: vi.fn(), getAskAnswer: vi.fn(), cancelRecording: vi.fn(), cycleVoiceTranslationTarget: vi.fn() }));
 beforeEach(() => {
   transport.handlers.clear(); transport.stopped.mockReset();
   vi.mocked(getAskAnswer).mockReset().mockResolvedValue(null);
   vi.mocked(copyToClipboard).mockReset().mockResolvedValue();
+  vi.mocked(copyFailedInsertion).mockReset().mockResolvedValue();
   vi.mocked(dismissAskAnswer).mockReset().mockResolvedValue(true);
 });
 async function emit(name: string, payload: unknown) {
@@ -274,6 +275,34 @@ test("a generic completion does not confirm insertion; only the insertion notice
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("failed insertion can explicitly copy its result; unverified delivery only gives guidance", async () => {
+  render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
+  await emit("app-state", { ...processing, phase: "error", stage: "error" });
+  const recoverable = { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 1 };
+  await emit("insertion-notice", recoverable);
+  expect(copyFailedInsertion).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "結果をコピー" }));
+  expect(await screen.findByText("Ctrl+V で貼り付け")).toBeTruthy();
+  expect(copyFailedInsertion).toHaveBeenCalledExactlyOnceWith(1);
+  expect(copyToClipboard).not.toHaveBeenCalled();
+
+  await emit("insertion-notice", { ...recoverable, outcome: "paste_unverified", recoveryOperationId: null });
+  expect(screen.queryByRole("button")).toBeNull();
+  await emit("insertion-notice", { ...recoverable, outcome: "clipboard_only", recoveryOperationId: null });
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("clipboard errors let the user try again within the same notice", async () => {
+  vi.mocked(copyFailedInsertion).mockRejectedValueOnce(new Error("clipboard busy"));
+  render(<I18nProvider language="en"><RecordingOverlay /></I18nProvider>);
+  await emit("insertion-notice", { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 5 });
+  const button = screen.getByRole("button", { name: "Copy result" });
+  fireEvent.click(button);
+  expect(await screen.findByText("Copy failed")).toBeTruthy();
+  fireEvent.click(button);
+  expect(await screen.findByText("Paste with Ctrl+V")).toBeTruthy();
 });
 
 test("a new take waiting for its model does not bring back a previous insertion notice if cancelled", async () => {

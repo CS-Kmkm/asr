@@ -1891,6 +1891,7 @@ pub fn run() {
             commands::delete_learned_personalization,
             commands::copy_history_item,
             commands::copy_to_clipboard,
+            commands::copy_failed_insertion,
             commands::get_ask_answer,
             commands::dismiss_ask_answer,
             commands::update_settings

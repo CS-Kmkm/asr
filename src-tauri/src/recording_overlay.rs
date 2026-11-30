@@ -40,6 +40,8 @@ const SUBTITLE_HEIGHT: f64 = 78.0;
 /// Advanced by every phase change and notice. A notice timer hides the window
 /// only if nothing replaced its notice, so it never hides a later recording.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The failed take offered by the current notice, or zero when unavailable.
+static RECOVERY_OPERATION: AtomicU64 = AtomicU64::new(0);
 /// Whether the live view shows Voice Translate's target-language control.
 static TRANSLATION_CONTROL: AtomicBool = AtomicBool::new(false);
 /// Whether the live view (not a notice) is showing.
@@ -150,6 +152,7 @@ pub(crate) fn publish(app: &AppHandle, phase: &AppPhase, message: &str) {
 
 pub(crate) fn set_phase(app: &AppHandle, phase: &AppPhase) {
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    RECOVERY_OPERATION.store(0, Ordering::Release);
     let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
         return;
     };
@@ -341,6 +344,7 @@ struct InsertionNotice<'a> {
     outcome: &'a str,
     detail: Option<&'a str>,
     duration_ms: u64,
+    recovery_operation_id: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -355,12 +359,44 @@ struct MessageNotice<'a> {
 /// Shows an insertion outcome without taking the target's focus. A confirmed
 /// dictation uses the same footprint as the compact recording view.
 pub(crate) fn show_insertion_notice(app: &AppHandle, outcome: &str, detail: Option<&str>) {
-    let (size, duration) = if outcome == DICTATION_INSERTED {
+    insertion_notice(app, outcome, detail, None);
+}
+
+pub(crate) fn show_failed_insertion(
+    app: &AppHandle,
+    detail: Option<&str>,
+    clipboard_lost: bool,
+    operation_id: u64,
+) {
+    insertion_notice(
+        app,
+        crate::injection::notice_outcome("insertion_failed", clipboard_lost),
+        detail,
+        Some(operation_id),
+    );
+}
+
+pub(crate) fn offers_recovery(operation_id: u64) -> bool {
+    operation_id != 0 && RECOVERY_OPERATION.load(Ordering::Acquire) == operation_id
+}
+
+fn insertion_notice(
+    app: &AppHandle,
+    outcome: &str,
+    detail: Option<&str>,
+    recovery_operation_id: Option<u64>,
+) {
+    let (size, duration) = if recovery_operation_id.is_some() {
+        (
+            (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
+            notice_duration(NoticeSeverity::Failure),
+        )
+    } else if outcome == DICTATION_INSERTED {
         ((RECORDING_WIDTH, RECORDING_HEIGHT), CONFIRMATION_DURATION)
     } else {
         ((NOTICE_WIDTH, NOTICE_HEIGHT), NOTICE_DURATION)
     };
-    show_notice(app, size, duration, |app| {
+    show_notice(app, size, duration, recovery_operation_id, |app| {
         let _ = app.emit_to(
             WINDOW_LABEL,
             "insertion-notice",
@@ -368,6 +404,7 @@ pub(crate) fn show_insertion_notice(app: &AppHandle, outcome: &str, detail: Opti
                 outcome,
                 detail,
                 duration_ms: duration.as_millis() as u64,
+                recovery_operation_id,
             },
         );
     });
@@ -381,6 +418,7 @@ pub(crate) fn show_message_notice(app: &AppHandle, severity: NoticeSeverity, mes
         app,
         (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
         duration,
+        None,
         |app| {
             let _ = app.emit_to(
                 WINDOW_LABEL,
@@ -399,17 +437,19 @@ fn show_notice(
     app: &AppHandle,
     (width, height): (f64, f64),
     duration: Duration,
+    recovery_operation_id: Option<u64>,
     emit: impl FnOnce(&AppHandle),
 ) {
     let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
         return;
     };
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    RECOVERY_OPERATION.store(recovery_operation_id.unwrap_or(0), Ordering::Release);
     LIVE.store(false, Ordering::Release);
     // A notice ends the take's live view; a later retry starts compact.
     SUBTITLES.store(false, Ordering::Release);
     emit(app);
-    let _ = window.set_ignore_cursor_events(true);
+    let _ = window.set_ignore_cursor_events(recovery_operation_id.is_none());
     let _ = place(&window, (width, height));
     let _ = window.show();
     let app = app.clone();
@@ -421,6 +461,14 @@ fn show_notice(
         // show is queued after this hide.
         let _ = app.run_on_main_thread(move || {
             if GENERATION.load(Ordering::Acquire) == generation {
+                if let Some(operation_id) = recovery_operation_id {
+                    let _ = RECOVERY_OPERATION.compare_exchange(
+                        operation_id,
+                        0,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
                 if let Some(window) = handle.get_webview_window(WINDOW_LABEL) {
                     let _ = window.hide();
                 }

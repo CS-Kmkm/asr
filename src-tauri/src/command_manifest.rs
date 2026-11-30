@@ -58,6 +58,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "delete_learned_personalization",
     "copy_history_item",
     "copy_to_clipboard",
+    "copy_failed_insertion",
     "get_ask_answer",
     "dismiss_ask_answer",
     "update_settings",

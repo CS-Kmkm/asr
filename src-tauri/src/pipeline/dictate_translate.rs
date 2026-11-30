@@ -532,10 +532,11 @@ async fn finish_owned(
             // may hold data that could not be preserved); keep the text here.
             let _ = app.emit("app-state", state.publish_result(final_text.clone()));
             emit_state(app, state, AppPhase::Error, INSERTION_FAILED);
-            recording_overlay::show_insertion_notice(
+            recording_overlay::show_failed_insertion(
                 app,
-                injection::notice_outcome(insertion_label, clipboard_lost),
                 insertion_detail,
+                clipboard_lost,
+                operation_id,
             );
             deferred.queue();
             return Err(command_error(error));
