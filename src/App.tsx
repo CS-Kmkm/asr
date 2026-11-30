@@ -66,6 +66,7 @@ import { ModelsPage } from "./pages/ModelsPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { DictionaryPage } from "./pages/DictionaryPage";
 import { PrivacyPage } from "./pages/PrivacyPage";
+import { matchesPreparedModel } from "./modelCatalog";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
 import {
   I18nProvider,
@@ -240,7 +241,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
   useEffect(() => {
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
-    if (page !== "models") setReturnToSetup(false);
+    if (page !== "models" && page !== "privacy") setReturnToSetup(false);
   }, [page, settingsSection]);
   const [state, setState] = useState<AppState>({
     phase: "idle",
@@ -902,10 +903,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             gpuChecking={gpuChecking}
             onSettingsChange={editSettingsLocally}
             onConfigureModel={() => { setPage("models"); setReturnToSetup(true); }}
-            onOpenPrivacy={() => setPage("privacy")}
+            onOpenPrivacy={() => { setPage("privacy"); setReturnToSetup(true); }}
             onLoadModel={() => void prepareModel()}
             modelLoading={preparingModel}
-            modelReady={model?.state === "ready" && model.quantization === settings.modelQuantization}
+            modelReady={matchesPreparedModel(settings, model)}
             model={model}
             progress={modelProgress}
             onDiagnoseGpu={() => void diagnoseGpu()}
@@ -1000,7 +1001,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         )}
 
         {page === "privacy" && (
-          <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
+          <div className="settings-stack">
+            {returnToSetup && <button className="text-button back-link" onClick={() => setPage("setup")}><span aria-hidden="true">←</span> {t("Back to setup")}</button>}
+            <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
+          </div>
         )}
 
         {page === "diagnostics" && (

@@ -76,12 +76,20 @@ export function SetupPage({
   const catalogName = catalog?.entry.displayName ?? t("ASR model");
   const selectedModel = usesSpeechApi || catalog?.custom ? settings.modelId || catalogName : catalogName;
   const modelError = model?.state === "error" && !modelLoading;
-  const modelLocation = usesSpeechApi
-    ? [t("API connection"), endpointHost(settings.apiBaseUrl)].filter(Boolean).join(" ")
-    : t("Local only");
+  const consents = settings.cloudConsents ?? [];
+  const speechAllowed = consents.includes(speechApiConsentKey(settings.apiBaseUrl));
+  const cloudStatus = (allowed: boolean) => t(settings.offlineOnly ? "Blocked by offline mode"
+    : allowed ? "Cloud consent granted" : "Cloud consent required");
+  const speechLocation = usesSpeechApi
+    ? [t("API connection"), endpointHost(settings.apiBaseUrl), cloudStatus(speechAllowed)].filter(Boolean).join(" · ")
+    : t("On this device");
+  const correctionProvider = settings.correctionProvider;
+  const correctionLocation = !settings.textCorrectionEnabled ? t("Off")
+    : correctionProvider === "local" ? t("On this device")
+    : [correctionProvider === "openai" ? "OpenAI" : "Gemini", cloudStatus(consents.includes(correctionProvider))].join(" · ");
   const loadLabel = modelLoading ? "Model loading" : modelError ? "Retry"
     : usesSpeechApi ? "Prepare API connection" : "Download and load speech model";
-  const apiBlocked = usesSpeechApi && (settings.offlineOnly || !(settings.cloudConsents ?? []).includes(speechApiConsentKey(settings.apiBaseUrl)));
+  const apiBlocked = usesSpeechApi && (settings.offlineOnly || !speechAllowed);
   const readyForSetup = modelReady && !apiBlocked;
   return (
     <section className="panel">
@@ -120,7 +128,7 @@ export function SetupPage({
       <div className="setup-step"><h3><span>2</span>{t("Prepare speech model")}</h3><div className="steps">
         <SettingRow
           title={t("ASR model")}
-          detail={`${selectedModel} · ${modelLocation}`}
+          detail={selectedModel}
           detailMode="inline"
           control={apiBlocked ? onOpenPrivacy && (
             <button className="secondary" onClick={onOpenPrivacy}>{t("Review consent")}</button>
@@ -130,6 +138,12 @@ export function SetupPage({
             </button>
           )}
         />
+        <dl className="data-flow">
+          <div><dt>{t("Speech recognition")}</dt><dd>{speechLocation}</dd></div>
+          <div><dt>{t("AI text correction")}</dt><dd>{correctionLocation}</dd></div>
+        </dl>
+        {!readyForSetup && model?.state === "ready" && !apiBlocked && !modelLoading &&
+          <p role="status">{t("Load the selected speech model to finish setup.")}</p>}
         {apiBlocked ? <p role="status">{settings.offlineOnly
           ? translateAppMessage(language, "Offline mode blocks cloud speech. Select a local speech model.")
           : t("Cloud consent required")}</p>
