@@ -30,9 +30,14 @@ function pinnedModelId(backend: AsrBackend, modelId: string) {
   return models.some((entry) => entry.modelId === modelId) ? modelId : models[0]?.modelId ?? "";
 }
 const pinnedModelDetails: Partial<Record<AsrBackend, MessageKey>> = {
-  "speech-cpp": "Haas: Apache-2.0. Parakeet Japanese: CC-BY-4.0. Both use greedy TDT; CTC is unavailable in this runtime. Qwen3-ASR: Apache-2.0; multilingual, dictionary words are passed to the model as context.",
   "sherpa-onnx": "ReazonSpeech: Apache-2.0, Japanese batch. Nemotron: OpenMDW-1.1, multilingual streaming (experimental). Streaming is enabled separately in Input settings.",
   "transformers-asr": "Qwen3-ASR 0.6B / 1.7B: Apache-2.0. Dictionary words are passed to the model as context.",
+};
+const japaneseModelDetails: Partial<Record<string, MessageKey>> = {
+  "haas-ja-v1.0": "Japanese only. Haas had the fewest errors on long Japanese clips in a 12-clip CPU comparison.",
+  "parakeet-tdt_ctc-0.6b-ja": "Japanese only. Parakeet had the fewest errors on mixed Japanese–English clips in a 12-clip CPU comparison.",
+  "qwen3-asr-0.6b": "Multilingual. Qwen accepts dictionary words during recognition. The 0.6B model used more time and memory than Haas and Parakeet in a 12-clip CPU comparison.",
+  "qwen3-asr-1.7b": "Multilingual. Qwen accepts dictionary words during recognition.",
 };
 
 function builtinValue(backend: AsrBackend) {
@@ -139,6 +144,7 @@ export function ModelsPage({
   const japaneseLocaleSupported = settings.speechLocale === null || settings.speechLocale === "ja-JP";
   const pinned = isPinnedBackend(backend);
   const pinnedId = pinned ? pinnedModelId(backend, additionalModelId) : null;
+  const modelChoiceDetail = backend === "speech-cpp" && pinnedId ? japaneseModelDetails[pinnedId] : pinnedModelDetails[backend];
   const pinnedEntry = pinned ? availableModels(backend).find((entry) => entry.modelId === pinnedId) : undefined;
   const selectedModelId = pinned ? pinnedId : additionalModelId || null;
   const savedModelId = isPinnedBackend(settings.asrBackend)
@@ -287,7 +293,8 @@ export function ModelsPage({
               />
             </>
           ) : pinned ? (
-            <SettingRow title={t(backend === "speech-cpp" ? "Japanese model" : "Model")} detail={pinnedModelDetails[backend] ? t(pinnedModelDetails[backend]!) : undefined}
+            <SettingRow title={t(backend === "speech-cpp" ? "Japanese model" : "Model")} detail={modelChoiceDetail ? t(modelChoiceDetail) : undefined}
+              detailMode={backend === "speech-cpp" ? "inline" : "hint"}
               control={<select aria-label={t(backend === "speech-cpp" ? "Japanese model" : "Model")} value={pinnedId ?? ""} onChange={(event) => setAdditionalModelId(event.target.value)}>
                 {availableModels(backend).map((entry) => <option key={entry.id} value={entry.modelId ?? ""}>{entry.displayName}</option>)}
               </select>} />
