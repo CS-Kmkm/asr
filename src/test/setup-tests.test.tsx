@@ -85,7 +85,6 @@ test("insertion does not require a model and unmount cancels only its own identi
   const busy = vi.fn();
   const app = render(<I18nProvider language="en"><SetupTests state={idle} modelReady={false} disabled={false} onPrepare={async () => true} onBusyChange={busy} /></I18nProvider>);
   expect(screen.getByText("Test dictation")).toHaveProperty("disabled", true);
-  fireEvent.click(screen.getByText("Test in another app"));
   fireEvent.click(screen.getByRole("button", { name: "Test insertion" }));
   await waitFor(() => expect(testInsertion).toHaveBeenCalledOnce());
   app.unmount();
