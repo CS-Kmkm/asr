@@ -233,6 +233,14 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
   const { language, t } = useI18n();
   const [page, setPage] = useState<Page>("dashboard");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("input");
+  const pageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const pageKey = page === "settings" ? settingsSection : page;
+  const previousPageKey = useRef(pageKey);
+  useEffect(() => {
+    if (previousPageKey.current === pageKey) return;
+    previousPageKey.current = pageKey;
+    pageHeadingRef.current?.focus({ preventScroll: true });
+  }, [pageKey]);
   const settingsArea = !primaryPages.some(item => item.id === page);
   const pageLabel = settingsPages.find(item => item.id === page && (!item.section || item.section === settingsSection))?.label
     ?? pages.find(item => item.id === page)?.label ?? "Home";
@@ -869,7 +877,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
       <main id="main-content" tabIndex={-1}>
         <header>
           <div>
-            <h1>{t(pageLabel)}</h1>
+            <h1 ref={pageHeadingRef} tabIndex={-1}>{t(pageLabel)}</h1>
           </div>
           {page !== "dashboard" && <div className={`status-pill ${state.phase}`}>
             <span />
