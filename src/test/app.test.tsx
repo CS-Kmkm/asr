@@ -88,6 +88,20 @@ test("the skip link moves focus from navigation into the current page", async ()
   expect(main.querySelector("h1")?.textContent).toBe("History");
 });
 
+test("page changes move keyboard focus to the destination heading", async () => {
+  render(<App />);
+  for (const destination of ["History", "Dictionary", "Models", "Privacy", "Setup"]) {
+    await navigate(destination);
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe(destination);
+    expect(document.activeElement).toBe(heading);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Configure model" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Models", level: 1 }));
+  fireEvent.click(screen.getByRole("button", { name: /Back to setup/ }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Setup", level: 1 }));
+});
+
 test("Settings shows the inactive shortcut names when native registration failed", async () => {
   vi.mocked(getShortcutWarning).mockResolvedValue(["Voice Translate (Ctrl+Shift+Y)", "Ask Anything (Ctrl+Shift+A)"]);
   await openSettings();
