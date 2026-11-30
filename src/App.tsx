@@ -234,6 +234,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
   const [page, setPage] = useState<Page>("dashboard");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("input");
   const pageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const dismissedNoticeControlRef = useRef<HTMLButtonElement | null>(null);
   const pageKey = page === "settings" ? settingsSection : page;
   const previousPageKey = useRef(pageKey);
   useEffect(() => {
@@ -448,6 +449,14 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
     : null);
   const showingStartupWarning = !notice && Boolean(startupHotkeyWarning);
   const shownProgress = showingStartupWarning ? null : modelProgress;
+
+  useEffect(() => {
+    const dismissedControl = dismissedNoticeControlRef.current;
+    dismissedNoticeControlRef.current = null;
+    if (dismissedControl && !dismissedControl.isConnected && document.activeElement === document.body) {
+      pageHeadingRef.current?.focus({ preventScroll: true });
+    }
+  }, [notice, startupHotkeyWarning, shownProgress, progressNoticeHidden]);
 
   async function copyNotice() {
     if (!shownNotice) return;
@@ -1061,7 +1070,8 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             icon="close"
             label={t("Dismiss notification")}
             className="notice-action"
-            onClick={() => {
+            onClick={(event) => {
+              dismissedNoticeControlRef.current = document.activeElement === event.currentTarget ? event.currentTarget : null;
               if (preparingModel) setProgressNoticeHidden(true);
               if (notice) {
                 dismissNotice();
