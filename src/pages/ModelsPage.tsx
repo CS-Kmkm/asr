@@ -326,7 +326,9 @@ export function ModelsPage({
         </button>
         {model && <div role={model.state === "error" ? "alert" : "status"}>
           <strong>{t(model.state === "ready" ? "Ready" : model.state === "loading" ? "Model loading" : model.state === "error" ? "Model error" : "Model not loaded")}</strong>
-          {model.modelId && <p className="compact-note">{t("Current model")}: {model.modelId}</p>}
+          {model.modelId && (model.state === "ready" || model.state === "loading" || model.state === "error") && <p className="compact-note">{t(
+            model.state === "ready" ? "Current model" : model.state === "loading" ? "Model being loaded" : "Model that failed to load"
+          )}: {model.modelId}</p>}
           {model.state === "error" || model.state === "loading" ? <p>{translateAppMessage(language, model.detail)}</p>
             : <HelpHint label={t("ASR model")}>{[translateAppMessage(language, model.detail), t("If recording starts before loading, Local Voice automatically prepares the selected backend.")].filter(Boolean).join("\n\n")}</HelpHint>}
           {model.state === "error" && onOpenLogs && <button className="secondary" onClick={onOpenLogs}>{t("Open diagnostic logs")}</button>}
