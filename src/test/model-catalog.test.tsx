@@ -90,6 +90,19 @@ test("model selection distinguishes the saved model from the pending load", () =
   expect(onConfigureModel).toHaveBeenCalledWith(expect.objectContaining({ modelId: "qwen3-asr-0.6b" }));
 });
 
+test.each([
+  ["loading", "Model being loaded: attempted-model"],
+  ["error", "Model that failed to load: attempted-model"],
+  ["not_loaded", null],
+] as const)("does not present a %s model as running", (state, label) => {
+  renderPage({ asrBackend: "faster-whisper" }, "en", {
+    model: { modelId: "attempted-model", state, quantization: "4bit", installed: false, detail: "" },
+  });
+  expect(screen.queryByText(/Current model/)).toBeNull();
+  if (label) expect(screen.getByText(label)).toBeTruthy();
+  else expect(screen.queryByText(/attempted-model/)).toBeNull();
+});
+
 test("Whisper details show CPU/CUDA, unpinned revision and a labeled device-wide memory peak", () => {
   renderPage({ asrBackend: "faster-whisper", modelId: null }, "ja");
   const facts = within(screen.getByRole("region", { name: "モデルの詳細" }));
