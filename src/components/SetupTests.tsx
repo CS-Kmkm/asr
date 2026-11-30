@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { cancelSetupTest, copyToClipboard, startDictationTest, stopDictationTest, testInsertion } from "../api";
 import { translateAppMessage, useI18n } from "../i18n";
 import type { AppState } from "../types";
@@ -9,6 +9,7 @@ export function SetupTests({ state, modelReady, disabled, onPrepare, onBusyChang
   onPrepare: () => Promise<boolean>; onBusyChange: (busy: boolean) => void;
 }) {
   const { t, language } = useI18n();
+  const insertionInstructionsId = useId();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -70,10 +71,9 @@ export function SetupTests({ state, modelReady, disabled, onPrepare, onBusyChang
     {ours && state.message && <p role="status">{translateAppMessage(language, state.message, state.messageCode)}</p>}
     {result !== null && <div><pre>{result}</pre><IconButton icon="copy" label={t("Copy result")} disabled={pending} onClick={() => { void run(() => copyToClipboard(result)); }} /></div>}
     {error && <p role="alert">{t("Setup test failed. Check the app status and try again.")}</p>}
-    <details className="utility-disclosure">
-      <summary>{t("Test in another app")}</summary>
-      <p className="compact-note">{t("Switch to another app's text field within 3 seconds; a sample will be inserted.")}</p>
-      <button type="button" disabled={disabled || pending || active || busy} onClick={() => { void run(() => start(true)); }}>{t("Test insertion")}</button>
-    </details>
+    <div>
+      <p id={insertionInstructionsId} className="compact-note">{t("Switch to another app's text field within 3 seconds; a sample will be inserted.")}</p>
+      <button type="button" aria-describedby={insertionInstructionsId} disabled={disabled || pending || active || busy} onClick={() => { void run(() => start(true)); }}>{t("Test insertion")}</button>
+    </div>
   </fieldset>;
 }
