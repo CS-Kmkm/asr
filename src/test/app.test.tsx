@@ -102,6 +102,25 @@ test("page changes move keyboard focus to the destination heading", async () => 
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Setup", level: 1 }));
 });
 
+test("dismissing notices keeps focus until the final dismiss button is removed", async () => {
+  vi.mocked(getStartupHotkeyWarning).mockResolvedValue(["Missing keyboard shortcut"]);
+  render(<App />);
+  await navigate("History");
+  const dismiss = await screen.findByRole("button", { name: "Dismiss notification" });
+  await emit("app-state", {
+    phase: "error", stage: "error", operationId: 94, operation: "dictate",
+    message: "No speech was detected. Your audio may be too quiet. Check your microphone and Input gain in Input settings.",
+    messageCode: "capture_no_voice_detected",
+  });
+  dismiss.focus();
+  fireEvent.click(dismiss);
+  expect(screen.getByRole("button", { name: "Dismiss notification" })).toBe(dismiss);
+  expect(document.activeElement).toBe(dismiss);
+  fireEvent.click(dismiss);
+  expect(screen.queryByRole("button", { name: "Dismiss notification" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "History", level: 1 }));
+});
+
 test("Settings shows the inactive shortcut names when native registration failed", async () => {
   vi.mocked(getShortcutWarning).mockResolvedValue(["Voice Translate (Ctrl+Shift+Y)", "Ask Anything (Ctrl+Shift+A)"]);
   await openSettings();
