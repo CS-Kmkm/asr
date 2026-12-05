@@ -215,19 +215,26 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   align-content: center;
   row-gap: 4px;
 }
-/* Two lines anchored to the bottom, so the newest words stay visible and
-   older ones are clipped at the top. */
 .live-subtitle {
   flex: 0 0 100%;
   min-width: 0;
   height: 32px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: 6px;
   color: var(--text);
   font-size: 12px;
   line-height: 16px;
+}
+.live-subtitle-label { color: var(--text-muted); font-weight: 600; }
+/* Clip older words without hiding the draft label. */
+.live-subtitle-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 32px;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .recording-overlay.notice {
@@ -253,6 +260,13 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   -webkit-line-clamp: 3;
 }
 .recording-overlay.notice.failed { border-color: var(--error-border); }
+.recording-overlay.notice.confirmed {
+  justify-content: center;
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.recording-overlay.notice.confirmed .processing-copy { flex: 0 1 auto; }
+.recording-overlay.notice.confirmed .recording-overlay-label { color: inherit; font-size: 13px; }
 .notice-mark {
   width: 9px;
   height: 9px;
@@ -268,6 +282,9 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   line-height: 15px;
 }
 .notice.failed .recording-overlay-label { color: var(--error); }
+.insertion-recovery { display: grid; justify-items: center; gap: 2px; flex: 0 0 auto; }
+.insertion-recovery button { padding: 5px 8px; font-size: 12px; }
+.insertion-recovery span { color: var(--text-muted); font-size: 10px; }
 .recording-overlay.notice.sent { border-color: var(--accent-border); }
 .notice.sent .notice-mark { background: var(--accent); }
 .notice.sent .recording-overlay-label { color: var(--accent-strong); }
@@ -295,6 +312,18 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
 }
 
 .app-shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); min-height: 100vh; }
+.skip-to-content {
+  position: fixed;
+  top: 12px;
+  left: 14px;
+  z-index: 20;
+  transform: translateY(calc(-100% - 20px));
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--accent-strong);
+  background: var(--surface-raised);
+}
+.skip-to-content:focus { transform: none; }
 aside { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; padding: 20px 8px; background: var(--surface-raised); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
 .brand { display: flex; justify-content: center; padding: 0 0 20px; }
 .brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 900; }

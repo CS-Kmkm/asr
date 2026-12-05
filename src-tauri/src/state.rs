@@ -305,6 +305,13 @@ impl PipelineLifecycle {
             .and_then(|inner| inner.as_ref().map(|operation| operation.mode))
     }
 
+    /// Serializes a short, explicit recovery action with the next operation.
+    /// The callback must neither re-enter this lifecycle nor await work.
+    pub(crate) fn while_idle<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let inner = self.inner.lock().ok()?;
+        inner.is_none().then(action)
+    }
+
     pub fn is_cancelled(&self, id: u64) -> bool {
         self.inner
             .lock()
@@ -399,6 +406,18 @@ impl Default for AppState {
 impl AppState {
     pub fn snapshot(&self) -> AppStateSnapshot {
         self.inner.read().expect("app state lock poisoned").clone()
+    }
+
+    pub(crate) fn failed_result(&self, operation_id: u64) -> Option<String> {
+        let state = self.inner.read().ok()?;
+        if state.phase != AppPhase::Error || state.operation_id != Some(operation_id) {
+            return None;
+        }
+        state
+            .last_result
+            .as_ref()
+            .filter(|text| !text.is_empty())
+            .cloned()
     }
 
     #[cfg(test)]
@@ -541,6 +560,43 @@ impl<P: FnMut(AppPhase, &'static str)> Drop for TerminalPhaseGuard<'_, P> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_reads_only_the_result_of_the_current_failed_operation() {
+        use super::{AppPhase, AppState, OperationKind};
+
+        let state = AppState::default();
+        state.set_operation(OperationKind::Recording, 1);
+        state.publish_result("failed result".into());
+        assert_eq!(state.failed_result(1), None);
+        state.transition(AppPhase::Error, None);
+        assert_eq!(state.failed_result(1).as_deref(), Some("failed result"));
+        assert_eq!(state.failed_result(2), None);
+        state.clear_result();
+        assert_eq!(state.failed_result(1), None);
+    }
+
+    #[test]
+    fn recovery_does_not_run_during_start_or_processing() {
+        use super::{PipelineLifecycle, PipelineMode};
+
+        let lifecycle = PipelineLifecycle::default();
+        let id = lifecycle.begin_start(PipelineMode::Dictate).unwrap();
+        assert_eq!(
+            lifecycle.while_idle(|| panic!("still starting")),
+            None::<()>
+        );
+        lifecycle.finish(id);
+        let (id, _) = lifecycle
+            .begin_non_recording(PipelineMode::Dictate)
+            .unwrap();
+        assert_eq!(
+            lifecycle.while_idle(|| panic!("still processing")),
+            None::<()>
+        );
+        lifecycle.finish(id);
+        assert_eq!(lifecycle.while_idle(|| 42), Some(42));
+    }
+
     #[test]
     fn hold_release_is_identity_checked_across_start_record_and_new_operations() {
         let lifecycle = super::PipelineLifecycle::default();

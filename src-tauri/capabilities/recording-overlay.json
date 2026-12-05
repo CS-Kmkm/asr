@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "recording-overlay",
-  "description": "Recording controls and UI preferences only",
+  "description": "Recording controls, insertion recovery and UI preferences",
   "windows": ["recording-overlay"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-get-ui-preferences", "allow-cancel-recording", "allow-cycle-voice-translation-target"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-get-ui-preferences", "allow-cancel-recording", "allow-cycle-voice-translation-target", "allow-copy-failed-insertion"]
 }

@@ -30,10 +30,12 @@ test("saves setup choices before claiming a test and blocks a second claim befor
 test("stop retains cancellation while recognition is pending; only owned results are displayed", async () => {
   vi.mocked(stopDictationTest).mockReturnValue(new Promise(() => {}));
   const app = show();
-  fireEvent.click(screen.getByText("Test dictation"));
+  const action = screen.getByRole("button", { name: "Test dictation" });
+  fireEvent.click(action);
   await waitFor(() => expect(startDictationTest).toHaveBeenCalledOnce());
   app.update({ ...idle, phase: "recording", stage: "recording", operation: "dictation_test", operationId: 7 });
-  fireEvent.click(screen.getByText("Stop test and transcribe"));
+  expect(screen.getByRole("button", { name: "Stop test and transcribe" })).toBe(action);
+  fireEvent.click(action);
   await waitFor(() => expect(stopDictationTest).toHaveBeenCalledWith(7));
   fireEvent.click(screen.getByText("Cancel test"));
   await waitFor(() => expect(cancelSetupTest).toHaveBeenCalledWith(7));
@@ -83,7 +85,7 @@ test("insertion does not require a model and unmount cancels only its own identi
   const busy = vi.fn();
   const app = render(<I18nProvider language="en"><SetupTests state={idle} modelReady={false} disabled={false} onPrepare={async () => true} onBusyChange={busy} /></I18nProvider>);
   expect(screen.getByText("Test dictation")).toHaveProperty("disabled", true);
-  fireEvent.click(screen.getByText("Test insertion"));
+  fireEvent.click(screen.getByRole("button", { name: "Test insertion" }));
   await waitFor(() => expect(testInsertion).toHaveBeenCalledOnce());
   app.unmount();
   expect(cancelSetupTest).toHaveBeenCalledWith(8);

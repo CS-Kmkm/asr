@@ -2,8 +2,10 @@ import { ShortcutField } from "../components/ShortcutField";
 import { useState } from "react";
 import { SetupTests } from "../components/SetupTests";
 import { HelpHint, IconButton, ModelProgressBar, SettingRow } from "../components/ui";
-import type { AppState, AudioDevice, GpuDiagnostics, ModelProgress, Settings, UiLanguage } from "../types";
+import type { AppState, AudioDevice, GpuDiagnostics, ModelProgress, ModelStatus, Settings, UiLanguage } from "../types";
 import { translateAppMessage, useI18n, type MessageKey } from "../i18n";
+import { catalogEntryFor } from "../modelCatalog";
+import { speechApiConsentKey } from "../privacy";
 
 function gpuSummary(gpu: GpuDiagnostics | null, t: (key: MessageKey) => string, language: UiLanguage) {
   if (!gpu) return t("Checking GPU automatically...");
@@ -20,6 +22,14 @@ function gpuSummary(gpu: GpuDiagnostics | null, t: (key: MessageKey) => string, 
   return `${t("Detected automatically:")} ${hardware}. ${recommendation}`;
 }
 
+function endpointHost(baseUrl: string) {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return "";
+  }
+}
+
 export function SetupPage({
   settings,
   devices,
@@ -27,9 +37,11 @@ export function SetupPage({
   gpuChecking,
   onSettingsChange,
   onConfigureModel,
+  onOpenPrivacy,
   onLoadModel,
   modelLoading = false,
   modelReady = false,
+  model,
   progress = null,
   onDiagnoseGpu,
   onFinish,
@@ -44,9 +56,11 @@ export function SetupPage({
   gpuChecking: boolean;
   onSettingsChange: (settings: Settings) => void;
   onConfigureModel: () => void;
+  onOpenPrivacy?: () => void;
   onLoadModel?: () => void;
   modelLoading?: boolean;
   modelReady?: boolean;
+  model?: ModelStatus | null;
   progress?: ModelProgress | null;
   onDiagnoseGpu: () => void;
   onFinish: () => void;
@@ -57,6 +71,26 @@ export function SetupPage({
 }) {
   const { t, language } = useI18n();
   const [testing, setTesting] = useState(false);
+  const usesSpeechApi = settings.asrBackend === "openai-compatible";
+  const catalog = catalogEntryFor(settings.asrBackend, settings.modelId);
+  const catalogName = catalog?.entry.displayName ?? t("ASR model");
+  const selectedModel = usesSpeechApi || catalog?.custom ? settings.modelId || catalogName : catalogName;
+  const modelError = model?.state === "error" && !modelLoading;
+  const consents = settings.cloudConsents ?? [];
+  const speechAllowed = consents.includes(speechApiConsentKey(settings.apiBaseUrl));
+  const cloudStatus = (allowed: boolean) => t(settings.offlineOnly ? "Blocked by offline mode"
+    : allowed ? "Cloud consent granted" : "Cloud consent required");
+  const speechLocation = usesSpeechApi
+    ? [t("API connection"), endpointHost(settings.apiBaseUrl), cloudStatus(speechAllowed)].filter(Boolean).join(" · ")
+    : t("On this device");
+  const correctionProvider = settings.correctionProvider;
+  const correctionLocation = !settings.textCorrectionEnabled ? t("Off")
+    : correctionProvider === "local" ? t("On this device")
+    : [correctionProvider === "openai" ? "OpenAI" : "Gemini", cloudStatus(consents.includes(correctionProvider))].join(" · ");
+  const loadLabel = modelLoading ? "Model loading" : modelError ? "Retry"
+    : usesSpeechApi ? "Prepare API connection" : "Download and load speech model";
+  const apiBlocked = usesSpeechApi && (settings.offlineOnly || !speechAllowed);
+  const readyForSetup = modelReady && !apiBlocked;
   return (
     <section className="panel">
       <div className="setting-title section-title"><h2>{t("Configure local dictation")}</h2><HelpHint label={t("Configure local dictation")}>{t("Speech recognition is local by default. Cloud services require consent; downloads begin only when you load a model.")}</HelpHint></div>
@@ -84,7 +118,8 @@ export function SetupPage({
         />
         <SettingRow
           title={t("Global hotkey")}
-          detail={t("Default recording toggle.")}
+          detail={t(settings.holdToTalk.dictate ? "Hold the shortcut to record. Release it to stop." : "Press once to record. Press again to stop.")}
+          detailMode="inline"
           control={
             <ShortcutField label={t("Global hotkey")} value={settings.shortcuts.dictate[0]} onChange={(value) => onSettingsChange({ ...settings, shortcuts: { ...settings.shortcuts, dictate: [value, ...settings.shortcuts.dictate.slice(1)] } })} />
           }
@@ -93,37 +128,51 @@ export function SetupPage({
       <div className="setup-step"><h3><span>2</span>{t("Prepare speech model")}</h3><div className="steps">
         <SettingRow
           title={t("ASR model")}
-          detail={t("Choose a speech backend on the Models page, then load it explicitly before finishing setup.")}
-          control={
-            <button className="secondary" onClick={onConfigureModel}>
-              {t("Configure model")}
+          detail={selectedModel}
+          detailMode="inline"
+          control={apiBlocked ? onOpenPrivacy && (
+            <button className="secondary" onClick={onOpenPrivacy}>{t("Review consent")}</button>
+          ) : readyForSetup && !modelLoading ? <span role="status">{t("Ready")}</span> : onLoadModel && (
+            <button className="secondary" disabled={modelLoading || testsDisabled || testing} onClick={onLoadModel}>
+              {t(loadLabel)}
             </button>
-          }
+          )}
         />
-        <details className="utility-disclosure"><summary>{t("GPU")}</summary>        <SettingRow
-          title={t("GPU")}
-          detail={gpuSummary(gpu, t, language)}
-          control={
-            <button className="secondary" onClick={onDiagnoseGpu} disabled={gpuChecking}>
-              {gpuChecking ? t("Checking") : t("Recheck GPU")}
-            </button>
-          }
-        />
-</details>
-        {onLoadModel && <SettingRow title={t("Download and load speech model")}
-          detail={t("This action may download model files. Progress and download size appear while the model is prepared.")}
-          control={<button className="secondary" disabled={modelLoading} onClick={onLoadModel}>{t("Download and load speech model")}</button>} />}
+        <dl className="data-flow">
+          <div><dt>{t("Speech recognition")}</dt><dd>{speechLocation}</dd></div>
+          <div><dt>{t("AI text correction")}</dt><dd>{correctionLocation}</dd></div>
+        </dl>
+        {!readyForSetup && model?.state === "ready" && !apiBlocked && !modelLoading &&
+          <p role="status">{t("Load the selected speech model to finish setup.")}</p>}
+        {apiBlocked ? <p role="status">{settings.offlineOnly
+          ? translateAppMessage(language, "Offline mode blocks cloud speech. Select a local speech model.")
+          : t("Cloud consent required")}</p>
+          : modelError && <p role="alert">{translateAppMessage(language, model.detail) || t("Model error")}</p>}
+        <details className="utility-disclosure"><summary>{t("Model options")}</summary>
+          <button type="button" className="secondary" disabled={modelLoading || testing} onClick={onConfigureModel}>
+            {t("Configure model")}
+          </button>
+          <SettingRow
+            title={t("GPU")}
+            detail={gpuSummary(gpu, t, language)}
+            control={
+              <button className="secondary" onClick={onDiagnoseGpu} disabled={gpuChecking}>
+                {gpuChecking ? t("Checking") : t("Recheck GPU")}
+              </button>
+            }
+          />
+        </details>
       </div>
       {progress && <ModelProgressBar progress={progress} />}
       </div>
       <div className="setup-step"><h3><span>3</span>{t("Check your setup")}</h3>
-      {appState && onPrepareTest && <SetupTests state={appState} modelReady={modelReady} disabled={testsDisabled || modelLoading} onPrepare={onPrepareTest} onBusyChange={setTesting} />}
+      {appState && onPrepareTest && <SetupTests state={appState} modelReady={readyForSetup} disabled={testsDisabled || modelLoading} onPrepare={onPrepareTest} onBusyChange={setTesting} />}
       </div>
       <div className="action-icons">
-      <button className="primary" disabled={!modelReady || modelLoading || testing} onClick={onFinish}>
+      <button className="primary" disabled={!readyForSetup || modelLoading || testing || testsDisabled} onClick={onFinish}>
         {t("Finish setup")}
       </button>
-      {!modelReady && <HelpHint label={t("Finish setup")}>{t("Load the selected speech model before finishing setup.")}</HelpHint>}
+      {!readyForSetup && <HelpHint label={t("Finish setup")}>{t("Load the selected speech model before finishing setup.")}</HelpHint>}
       </div>
     </section>
   );

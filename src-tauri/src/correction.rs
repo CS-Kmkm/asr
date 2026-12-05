@@ -1,4 +1,5 @@
 mod budget;
+mod edit_guard;
 mod transport;
 use budget::OutputBudget;
 pub(crate) use transport::prewarm_connection;
@@ -127,6 +128,7 @@ pub(crate) enum ProtectedContentKind {
     Uncertainty,
     Negation,
     Question,
+    Language,
 }
 
 impl ProtectedContentKind {
@@ -139,6 +141,7 @@ impl ProtectedContentKind {
             Self::Uncertainty => "protected_uncertainty_changed",
             Self::Negation => "protected_negation_changed",
             Self::Question => "protected_question_changed",
+            Self::Language => "protected_language_changed",
         }
     }
 }
@@ -306,6 +309,7 @@ pub async fn edit_selected_text(
         OutputBudget::Edit,
     )
     .await?;
+    edit_guard::accept_selected_edit(selected_text, spoken_instruction, &edited)?;
     Ok(restore_selection_whitespace(selected_text, &edited))
 }
 

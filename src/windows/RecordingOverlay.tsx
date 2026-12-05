@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cancelRecording, cycleVoiceTranslationTarget } from "../api";
+import { cancelRecording, copyFailedInsertion, cycleVoiceTranslationTarget } from "../api";
 import { insertionDetailLabels, insertionOutcomeNotices, isAppMessage, translateAppMessage, useI18n, type MessageKey } from "../i18n";
 import type { AppState, AudioLevel, LiveSubtitle } from "../types";
 
@@ -31,14 +31,13 @@ const smartRouteLabels: Record<SmartRoute, MessageKey> = {
 // How long the recording view names the Smart route before its usual label.
 const SMART_ROUTE_MS = 2_500;
 
-// Fixed outcome and reason codes for a non-confirmed insertion.
+// Fixed outcome and reason codes for insertion.
 interface InsertionNoticeEvent {
   outcome: string;
   detail: string | null;
+  durationMs: number;
+  recoveryOperationId: number | null;
 }
-
-// Matches the backend timer that hides the overlay window.
-const INSERTION_NOTICE_MS = 5_000;
 
 // A failure or warning sentence from the backend, shown while the main
 // window may be hidden. The backend chooses how long it stays up.
@@ -72,11 +71,38 @@ const translationLanguageKeys: Record<string, MessageKey> = {
 // Live text stays up after stop only until the final recognition replaces it.
 const LIVE_TEXT_STAGES: readonly AppState["stage"][] = ["finishing_audio", "transcribing"];
 
+function isLivePhase(phase: AppState["phase"]) {
+  return phase === "recording" || phase === "processing" || phase === "injecting";
+}
+
 function compactOverlayPreview(text: string): string {
   const characters = Array.from(text.trim());
   return characters.length > OVERLAY_PREVIEW_CHARS
     ? `…${characters.slice(-OVERLAY_PREVIEW_CHARS).join("")}`
     : characters.join("");
+}
+
+function InsertionRecovery({ operationId }: { operationId: number }) {
+  const { t } = useI18n();
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+
+  async function copy() {
+    setCopyState("copying");
+    try {
+      await copyFailedInsertion(operationId);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+
+  return <div className="insertion-recovery">
+    <button className="secondary" type="button" disabled={copyState === "copying" || copyState === "copied"} onClick={() => void copy()}>
+      {t(copyState === "copied" ? "Copied" : "Copy result")}
+    </button>
+    {copyState === "copied" && <span>{t("Paste with Ctrl+V")}</span>}
+    {copyState === "failed" && <span>{t("Copy failed")}</span>}
+  </div>;
 }
 
 export function RecordingOverlay() {
@@ -113,7 +139,7 @@ export function RecordingOverlay() {
     };
     const listeners = Promise.all([
       listen<InsertionNoticeEvent>("insertion-notice", ({ payload }) => {
-        showNotice({ kind: "insertion", ...payload }, INSERTION_NOTICE_MS);
+        showNotice({ kind: "insertion", ...payload }, payload.durationMs);
       }),
       listen<OverlayMessageEvent>("overlay-message", ({ payload }) => {
         showNotice({ kind: "message", ...payload }, payload.durationMs);
@@ -132,6 +158,10 @@ export function RecordingOverlay() {
       }),
       listen<AppState>("app-state", ({ payload }) => {
         const recordingStarted = payload.phase === "recording" && previousPhase.current !== "recording";
+        if (isLivePhase(payload.phase) && !isLivePhase(previousPhase.current)) {
+          window.clearTimeout(noticeTimer.current);
+          setNotice(null);
+        }
         if (payload.phase !== previousPhase.current) {
           // A hint belongs to the view that showed it, as the backend's
           // widening does: a recording's hint never covers its processing.
@@ -150,8 +180,6 @@ export function RecordingOverlay() {
         if (recordingStarted) {
           setWaveform(Array(OVERLAY_WAVE_BAR_COUNT).fill(0));
           setPreview(null);
-          window.clearTimeout(noticeTimer.current);
-          setNotice(null);
         } else if (
           payload.phase === "processing" &&
           (["preparing_model", "finishing_audio", "transcribing", "retrying"].includes(payload.stage)
@@ -191,7 +219,7 @@ export function RecordingOverlay() {
     };
   }, []);
 
-  if (phase !== "recording" && phase !== "processing" && phase !== "injecting" && notice?.kind === "message") {
+  if (!isLivePhase(phase) && notice?.kind === "message") {
     const failed = notice.severity === "failure";
     return (
       <div className={`recording-overlay notice message${failed ? " failed" : ""}`} role="alert" aria-live="assertive">
@@ -208,21 +236,23 @@ export function RecordingOverlay() {
     );
   }
 
-  if (phase !== "recording" && phase !== "processing" && phase !== "injecting" && notice?.kind === "insertion") {
+  if (!isLivePhase(phase) && notice?.kind === "insertion") {
     // A lost previous clipboard does not change how the insertion went.
     const outcome = notice.outcome.replace(/_not_restored$/, "");
     const failed = outcome === "insertion_failed";
     // The paste was sent; only its confirmation is unavailable in this field.
     const sent = outcome === "paste_unverified";
+    const confirmed = outcome === "dictation_inserted";
     const outcomeKey = insertionOutcomeNotices[notice.outcome];
     const detailKey = notice.detail ? insertionDetailLabels[notice.detail] : undefined;
     return (
-      <div className={`recording-overlay notice${failed ? " failed" : sent ? " sent" : ""}`} role="status" aria-live="polite">
-        <span className="notice-mark" aria-hidden="true" />
+      <div className={`recording-overlay notice${confirmed ? " confirmed" : failed ? " failed" : sent ? " sent" : ""}`} role="status" aria-live="polite">
+        {confirmed ? <span aria-hidden="true">✓</span> : <span className="notice-mark" aria-hidden="true" />}
         <div className="processing-copy">
           <span className="recording-overlay-label">{outcomeKey ? t(outcomeKey) : notice.outcome}</span>
           {notice.detail && <span className="notice-detail">{detailKey ? t(detailKey) : notice.detail}</span>}
         </div>
+        {failed && typeof notice.recoveryOperationId === "number" && <InsertionRecovery key={notice.recoveryOperationId} operationId={notice.recoveryOperationId} />}
       </div>
     );
   }
@@ -243,7 +273,10 @@ export function RecordingOverlay() {
   // Not announced: a screen reader would read every revision while speaking.
   const subtitle = (text: string) => (
     <span className="live-subtitle" aria-live="off">
-      <span>{compactOverlayPreview(text)}</span>
+      {text && <>
+        <span className="live-subtitle-label">{t("Live draft")}</span>
+        <span className="live-subtitle-text"><span>{compactOverlayPreview(text)}</span></span>
+      </>}
     </span>
   );
 
@@ -307,17 +340,15 @@ export function RecordingOverlay() {
   const lastLiveText = !preview && !preparing && liveText ? liveText : null;
   const label = preparing
     ? t("Preparing speech model")
+    : phase === "injecting"
+    ? t(stage === "updating_text" ? "Updating text" : "Inserting")
     : voiceMode.mode === "selected_translate"
     ? t("Selected-text translation")
     : voiceMode.mode === "ask"
     ? t("Ask Anything")
     : voiceMode.mode === "edit"
     ? t("Editing")
-    : phase === "injecting"
-      ? stage === "updating_text"
-        ? t("Updating text")
-        : t("Inserting")
-      : stage === "finishing_audio"
+    : stage === "finishing_audio"
         ? t("Finishing audio")
         : stage === "transcribing" || stage === "retrying"
           ? t("Transcribing")

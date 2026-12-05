@@ -2,6 +2,7 @@
 import type { AppState, ModelStatus, Settings } from "../types";
 import { HelpHint, IconButton } from "../components/ui";
 import { translateAppMessage, useI18n } from "../i18n";
+import { speechApiConsentKey } from "../privacy";
 
 export function DashboardPage({ state, settings, model, statusLabel, recordingAction, onToggleRecording,
   onCancelRecording, onCopyResult, inactiveShortcuts = [], onOpenModels, onOpenPrivacy, onOpenHistory, onOpenShortcuts,
@@ -22,7 +23,7 @@ export function DashboardPage({ state, settings, model, statusLabel, recordingAc
 }) {
   const { t, language } = useI18n();
   const consents = settings.cloudConsents ?? [];
-  const cloudSpeech = settings.asrBackend === "openai-compatible" && consents.includes(`asr:${settings.apiBaseUrl.trim().replace(/\/+$/, "")}`);
+  const cloudSpeech = settings.asrBackend === "openai-compatible" && consents.includes(speechApiConsentKey(settings.apiBaseUrl));
   const cloudText = settings.correctionProvider !== "local" && consents.includes(settings.correctionProvider);
   const activeChords = settings.shortcuts.dictate.filter(chord => !inactiveShortcuts.includes(`Dictation (${chord})`));
   const busy = state.phase === "processing" || state.phase === "injecting";

@@ -420,7 +420,6 @@ async fn finish_owned(
                 }
                 _ => None,
             };
-            recording_overlay::set_phase(&app_for_insertion, &AppPhase::Completed);
             // Dropping the draft stops its input-monitor helper.
             let helper_exit_started = Instant::now();
             drop(draft);
@@ -533,10 +532,11 @@ async fn finish_owned(
             // may hold data that could not be preserved); keep the text here.
             let _ = app.emit("app-state", state.publish_result(final_text.clone()));
             emit_state(app, state, AppPhase::Error, INSERTION_FAILED);
-            recording_overlay::show_insertion_notice(
+            recording_overlay::show_failed_insertion(
                 app,
-                injection::notice_outcome(insertion_label, clipboard_lost),
                 insertion_detail,
+                clipboard_lost,
+                operation_id,
             );
             deferred.queue();
             return Err(command_error(error));
@@ -591,6 +591,10 @@ async fn finish_owned(
             recording_overlay::NoticeSeverity::Warning,
             completion,
         );
+    } else if mode == PipelineMode::Dictate {
+        recording_overlay::show_insertion_notice(app, recording_overlay::DICTATION_INSERTED, None);
+    } else {
+        recording_overlay::set_phase(app, &AppPhase::Completed);
     }
     deferred.queue();
     Ok(RecordingResult {

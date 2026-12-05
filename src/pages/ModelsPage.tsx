@@ -30,9 +30,14 @@ function pinnedModelId(backend: AsrBackend, modelId: string) {
   return models.some((entry) => entry.modelId === modelId) ? modelId : models[0]?.modelId ?? "";
 }
 const pinnedModelDetails: Partial<Record<AsrBackend, MessageKey>> = {
-  "speech-cpp": "Haas: Apache-2.0. Parakeet Japanese: CC-BY-4.0. Both use greedy TDT; CTC is unavailable in this runtime. Qwen3-ASR: Apache-2.0; multilingual, dictionary words are passed to the model as context.",
   "sherpa-onnx": "ReazonSpeech: Apache-2.0, Japanese batch. Nemotron: OpenMDW-1.1, multilingual streaming (experimental). Streaming is enabled separately in Input settings.",
   "transformers-asr": "Qwen3-ASR 0.6B / 1.7B: Apache-2.0. Dictionary words are passed to the model as context.",
+};
+const japaneseModelDetails: Partial<Record<string, MessageKey>> = {
+  "haas-ja-v1.0": "Japanese only. Haas had the fewest errors on long Japanese clips in a 12-clip CPU comparison.",
+  "parakeet-tdt_ctc-0.6b-ja": "Japanese only. Parakeet had the fewest errors on mixed Japanese–English clips in a 12-clip CPU comparison.",
+  "qwen3-asr-0.6b": "Multilingual. Qwen accepts dictionary words during recognition. The 0.6B model used more time and memory than Haas and Parakeet in a 12-clip CPU comparison.",
+  "qwen3-asr-1.7b": "Multilingual. Qwen accepts dictionary words during recognition.",
 };
 
 function builtinValue(backend: AsrBackend) {
@@ -139,7 +144,23 @@ export function ModelsPage({
   const japaneseLocaleSupported = settings.speechLocale === null || settings.speechLocale === "ja-JP";
   const pinned = isPinnedBackend(backend);
   const pinnedId = pinned ? pinnedModelId(backend, additionalModelId) : null;
+  const modelChoiceDetail = backend === "speech-cpp" && pinnedId ? japaneseModelDetails[pinnedId] : pinnedModelDetails[backend];
   const pinnedEntry = pinned ? availableModels(backend).find((entry) => entry.modelId === pinnedId) : undefined;
+  const selectedModelId = pinned ? pinnedId : additionalModelId || null;
+  const savedModelId = isPinnedBackend(settings.asrBackend)
+    ? pinnedModelId(settings.asrBackend, settings.modelId ?? "") : settings.modelId;
+  const configuration: ModelConfiguration = {
+    asrBackend: backend,
+    asrDevice: device,
+    modelId: selectedModelId,
+    modelQuantization: quantization,
+    apiBaseUrl: apiBaseUrl.trim(),
+    apiKeyEnvVar: apiKeyEnvVar.trim(),
+  };
+  const configurationChanged = backend !== settings.asrBackend || device !== settings.asrDevice
+    || selectedModelId !== savedModelId || quantization !== settings.modelQuantization
+    || configuration.apiBaseUrl !== settings.apiBaseUrl.trim()
+    || configuration.apiKeyEnvVar !== settings.apiKeyEnvVar.trim();
   // The language scope belongs to the model: speech.cpp also serves the multilingual Qwen3-ASR.
   const japaneseOnlyBlocked = !japaneseLocaleSupported && pinnedEntry?.languageScope === "japanese_only";
   const localizedBackendDetails: Record<AsrBackend, string> = {
@@ -272,7 +293,8 @@ export function ModelsPage({
               />
             </>
           ) : pinned ? (
-            <SettingRow title={t(backend === "speech-cpp" ? "Japanese model" : "Model")} detail={pinnedModelDetails[backend] ? t(pinnedModelDetails[backend]!) : undefined}
+            <SettingRow title={t(backend === "speech-cpp" ? "Japanese model" : "Model")} detail={modelChoiceDetail ? t(modelChoiceDetail) : undefined}
+              detailMode={backend === "speech-cpp" ? "inline" : "hint"}
               control={<select aria-label={t(backend === "speech-cpp" ? "Japanese model" : "Model")} value={pinnedId ?? ""} onChange={(event) => setAdditionalModelId(event.target.value)}>
                 {availableModels(backend).map((entry) => <option key={entry.id} value={entry.modelId ?? ""}>{entry.displayName}</option>)}
               </select>} />
@@ -297,30 +319,25 @@ export function ModelsPage({
         </div>
         <div className="model-load-actions"><button
           className="primary"
-          onClick={() =>
-            onConfigureModel({
-              asrBackend: backend,
-              asrDevice: device,
-              modelId: pinned ? pinnedId : additionalModelId || null,
-              modelQuantization: quantization,
-              apiBaseUrl: apiBaseUrl.trim(),
-              apiKeyEnvVar: apiKeyEnvVar.trim(),
-            })
-          }
+          onClick={() => onConfigureModel(configuration)}
           disabled={modelLoading || japaneseOnlyBlocked || decisionConflict || (backend === "speech-cpp" && gpu?.speechCppSupported !== true)}
         >
-          {modelLoading ? t("Loading...") : model?.state === "error" ? t("Retry") : t("Load Model")}
+          {modelLoading ? t("Loading...") : model?.state === "error" && !configurationChanged ? t("Retry") : t("Load Model")}
         </button>
         {model && <div role={model.state === "error" ? "alert" : "status"}>
           <strong>{t(model.state === "ready" ? "Ready" : model.state === "loading" ? "Model loading" : model.state === "error" ? "Model error" : "Model not loaded")}</strong>
+          {model.modelId && (model.state === "ready" || model.state === "loading" || model.state === "error") && <p className="compact-note">{t(
+            model.state === "ready" ? "Current model" : model.state === "loading" ? "Model being loaded" : "Model that failed to load"
+          )}: {model.modelId}</p>}
           {model.state === "error" || model.state === "loading" ? <p>{translateAppMessage(language, model.detail)}</p>
             : <HelpHint label={t("ASR model")}>{[translateAppMessage(language, model.detail), t("If recording starts before loading, Local Voice automatically prepares the selected backend.")].filter(Boolean).join("\n\n")}</HelpHint>}
           {model.state === "error" && onOpenLogs && <button className="secondary" onClick={onOpenLogs}>{t("Open diagnostic logs")}</button>}
         </div>}
         </div>
+        {configurationChanged && <p className="compact-note">{t("Load the model to apply your selection.")}</p>}
         {decisionConflict && <p className="settings-error" role="alert">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
         {progress && <ModelProgressBar progress={progress} />}
-        <ModelDetails backend={backend} modelId={pinned ? pinnedId : additionalModelId || null} model={model} />
+        <ModelDetails backend={backend} modelId={selectedModelId} model={configurationChanged ? null : model} />
       </article>
 
       <details className="panel span-2 utility-disclosure"><summary>{t("GPU")}</summary>

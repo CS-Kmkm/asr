@@ -66,6 +66,7 @@ import { ModelsPage } from "./pages/ModelsPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { DictionaryPage } from "./pages/DictionaryPage";
 import { PrivacyPage } from "./pages/PrivacyPage";
+import { matchesPreparedModel } from "./modelCatalog";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
 import {
   I18nProvider,
@@ -232,6 +233,15 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
   const { language, t } = useI18n();
   const [page, setPage] = useState<Page>("dashboard");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("input");
+  const pageHeadingRef = useRef<HTMLHeadingElement>(null);
+  const dismissedNoticeControlRef = useRef<HTMLButtonElement | null>(null);
+  const pageKey = page === "settings" ? settingsSection : page;
+  const previousPageKey = useRef(pageKey);
+  useEffect(() => {
+    if (previousPageKey.current === pageKey) return;
+    previousPageKey.current = pageKey;
+    pageHeadingRef.current?.focus({ preventScroll: true });
+  }, [pageKey]);
   const settingsArea = !primaryPages.some(item => item.id === page);
   const pageLabel = settingsPages.find(item => item.id === page && (!item.section || item.section === settingsSection))?.label
     ?? pages.find(item => item.id === page)?.label ?? "Home";
@@ -240,7 +250,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
   useEffect(() => {
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
-    if (page !== "models") setReturnToSetup(false);
+    if (page !== "models" && page !== "privacy") setReturnToSetup(false);
   }, [page, settingsSection]);
   const [state, setState] = useState<AppState>({
     phase: "idle",
@@ -439,6 +449,14 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
     : null);
   const showingStartupWarning = !notice && Boolean(startupHotkeyWarning);
   const shownProgress = showingStartupWarning ? null : modelProgress;
+
+  useEffect(() => {
+    const dismissedControl = dismissedNoticeControlRef.current;
+    dismissedNoticeControlRef.current = null;
+    if (dismissedControl && !dismissedControl.isConnected && document.activeElement === document.body) {
+      pageHeadingRef.current?.focus({ preventScroll: true });
+    }
+  }, [notice, startupHotkeyWarning, shownProgress, progressNoticeHidden]);
 
   async function copyNotice() {
     if (!shownNotice) return;
@@ -833,6 +851,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
 
   return (
     <div className="app-shell">
+      <a className="skip-to-content" href="#main-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("main-content")?.focus();
+      }}>{t("Skip to content")}</a>
       <aside>
         <div className="brand">
           <span className="brand-mark">LV</span>
@@ -861,10 +883,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         </nav>
       </aside>
 
-      <main>
+      <main id="main-content" tabIndex={-1}>
         <header>
           <div>
-            <h1>{t(pageLabel)}</h1>
+            <h1 ref={pageHeadingRef} tabIndex={-1}>{t(pageLabel)}</h1>
           </div>
           {page !== "dashboard" && <div className={`status-pill ${state.phase}`}>
             <span />
@@ -902,9 +924,11 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             gpuChecking={gpuChecking}
             onSettingsChange={editSettingsLocally}
             onConfigureModel={() => { setPage("models"); setReturnToSetup(true); }}
+            onOpenPrivacy={() => { setPage("privacy"); setReturnToSetup(true); }}
             onLoadModel={() => void prepareModel()}
             modelLoading={preparingModel}
-            modelReady={model?.state === "ready" && model.quantization === settings.modelQuantization}
+            modelReady={matchesPreparedModel(settings, model)}
+            model={model}
             progress={modelProgress}
             onDiagnoseGpu={() => void diagnoseGpu()}
             onFinish={() => {
@@ -998,7 +1022,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         )}
 
         {page === "privacy" && (
-          <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
+          <div className="settings-stack">
+            {returnToSetup && <button className="text-button back-link" onClick={() => setPage("setup")}><span aria-hidden="true">←</span> {t("Back to setup")}</button>}
+            <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
+          </div>
         )}
 
         {page === "diagnostics" && (
@@ -1043,7 +1070,8 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             icon="close"
             label={t("Dismiss notification")}
             className="notice-action"
-            onClick={() => {
+            onClick={(event) => {
+              dismissedNoticeControlRef.current = document.activeElement === event.currentTarget ? event.currentTarget : null;
               if (preparingModel) setProgressNoticeHidden(true);
               if (notice) {
                 dismissNotice();

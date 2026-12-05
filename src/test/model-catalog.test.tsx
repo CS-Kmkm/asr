@@ -77,6 +77,45 @@ test("Japanese model details show Japanese-only Vulkan runtime and pinned proven
   expect(facts.queryByRole("button", { name: "Remove download" })).toBeNull();
 });
 
+test("model selection distinguishes the saved model from the pending load", () => {
+  const current: ModelStatus = { modelId: "speech.cpp:haas-ja-v1.0:Q8_0", quantization: "4bit", installed: true, state: "ready", detail: "" };
+  const onConfigureModel = vi.fn();
+  renderPage({ asrBackend: "speech-cpp", modelId: "haas-ja-v1.0" }, "en", { model: current, onConfigureModel });
+  expect(screen.queryByText("Load the model to apply your selection.")).toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Japanese model" }), { target: { value: "qwen3-asr-0.6b" } });
+  expect(screen.getByText(`Current model: ${current.modelId}`)).toBeTruthy();
+  expect(screen.getByText("Load the model to apply your selection.")).toBeTruthy();
+  expect(onConfigureModel).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
+  expect(onConfigureModel).toHaveBeenCalledWith(expect.objectContaining({ modelId: "qwen3-asr-0.6b" }));
+});
+
+test("Japanese model guidance follows the pending choice and scopes measured claims to the CPU comparison", async () => {
+  renderPage({ asrBackend: "speech-cpp", modelId: "haas-ja-v1.0" });
+  expect(await screen.findByText(/Downloaded \(size matches/)).toBeTruthy();
+  expect(screen.getByText(/fewest errors on long Japanese clips in a 12-clip CPU comparison/)).toBeTruthy();
+  const select = screen.getByRole("combobox", { name: "Japanese model" });
+  fireEvent.change(select, { target: { value: "parakeet-tdt_ctc-0.6b-ja" } });
+  expect(screen.getByText(/fewest errors on mixed Japanese–English clips in a 12-clip CPU comparison/)).toBeTruthy();
+  fireEvent.change(select, { target: { value: "qwen3-asr-0.6b" } });
+  expect(screen.getByText(/more time and memory than Haas and Parakeet in a 12-clip CPU comparison/)).toBeTruthy();
+  fireEvent.change(select, { target: { value: "qwen3-asr-1.7b" } });
+  expect(screen.getByText("Multilingual. Qwen accepts dictionary words during recognition.")).toBeTruthy();
+});
+
+test.each([
+  ["loading", "Model being loaded: attempted-model"],
+  ["error", "Model that failed to load: attempted-model"],
+  ["not_loaded", null],
+] as const)("does not present a %s model as running", (state, label) => {
+  renderPage({ asrBackend: "faster-whisper" }, "en", {
+    model: { modelId: "attempted-model", state, quantization: "4bit", installed: false, detail: "" },
+  });
+  expect(screen.queryByText(/Current model/)).toBeNull();
+  if (label) expect(screen.getByText(label)).toBeTruthy();
+  else expect(screen.queryByText(/attempted-model/)).toBeNull();
+});
+
 test("Whisper details show CPU/CUDA, unpinned revision and a labeled device-wide memory peak", () => {
   renderPage({ asrBackend: "faster-whisper", modelId: null }, "ja");
   const facts = within(screen.getByRole("region", { name: "モデルの詳細" }));

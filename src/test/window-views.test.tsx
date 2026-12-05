@@ -4,7 +4,7 @@ import { AskAnswerPanel } from "../windows/AskAnswerPanel";
 import { RecordingOverlay } from "../windows/RecordingOverlay";
 import { I18nProvider, translateAppMessage } from "../i18n";
 import { listen } from "@tauri-apps/api/event";
-import { copyToClipboard, dismissAskAnswer, getAskAnswer } from "../api";
+import { copyFailedInsertion, copyToClipboard, dismissAskAnswer, getAskAnswer } from "../api";
 import type { AppState } from "../types";
 
 const transport = vi.hoisted(() => ({ handlers: new Map<string, (event: { payload: unknown }) => void>(), stopped: vi.fn() }));
@@ -12,11 +12,12 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name, handler) =>
   transport.handlers.set(name, handler);
   return () => { if (transport.handlers.get(name) === handler) transport.handlers.delete(name); transport.stopped(name); };
 }) }));
-vi.mock("../api", () => ({ copyToClipboard: vi.fn(), dismissAskAnswer: vi.fn(), getAskAnswer: vi.fn(), cancelRecording: vi.fn(), cycleVoiceTranslationTarget: vi.fn() }));
+vi.mock("../api", () => ({ copyFailedInsertion: vi.fn(), copyToClipboard: vi.fn(), dismissAskAnswer: vi.fn(), getAskAnswer: vi.fn(), cancelRecording: vi.fn(), cycleVoiceTranslationTarget: vi.fn() }));
 beforeEach(() => {
   transport.handlers.clear(); transport.stopped.mockReset();
   vi.mocked(getAskAnswer).mockReset().mockResolvedValue(null);
   vi.mocked(copyToClipboard).mockReset().mockResolvedValue();
+  vi.mocked(copyFailedInsertion).mockReset().mockResolvedValue();
   vi.mocked(dismissAskAnswer).mockReset().mockResolvedValue(true);
 });
 async function emit(name: string, payload: unknown) {
@@ -153,6 +154,7 @@ test("live text is a recording subtitle that follows retractions and stays until
   expect(view.container.querySelector(".recording-overlay.with-subtitle .live-subtitle")).toBeTruthy();
   await emit("live-subtitle", { text: "first words" });
   expect(screen.getByText("first words")).toBeTruthy();
+  expect(screen.getByText("Live draft")).toBeTruthy();
   await emit("live-subtitle", { text: "first words and more" });
   expect(screen.getByText("first words and more")).toBeTruthy();
   // An utterance that ended without text withdraws its partial.
@@ -171,6 +173,7 @@ test("live text is a recording subtitle that follows retractions and stays until
   expect(screen.queryByText("late window")).toBeNull();
   await emit("correction-preview", { stage: "draft", text: "Final transcript." });
   expect(screen.getByText("Final transcript.")).toBeTruthy();
+  expect(screen.queryByText("Live draft")).toBeNull();
   expect(screen.queryByText("final live words")).toBeNull();
 });
 
@@ -249,9 +252,67 @@ test("the Smart key names its routed mode briefly, then the usual label returns"
 test("a Smart edit and a copy-only take report their outcome and recovery in Japanese", async () => {
   render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
   await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
-  await emit("insertion-notice", { outcome: "smart_edit_replaced", detail: null });
+  await emit("insertion-notice", { outcome: "smart_edit_replaced", detail: null, durationMs: 5000 });
   expect(screen.getByText("選択範囲を編集しました。元に戻すにはアプリでCtrl+Zを押してください。")).toBeTruthy();
-  await emit("insertion-notice", { outcome: "clipboard_only", detail: "selection_unknown" });
+  await emit("insertion-notice", { outcome: "clipboard_only", detail: "selection_unknown", durationMs: 5000 });
   expect(screen.getByText("挿入できませんでした。クリップボードにコピーしました（Ctrl+V で貼り付け）。")).toBeTruthy();
   expect(screen.getByText("入力欄の選択範囲を確認できませんでした。")).toBeTruthy();
+});
+
+test("a generic completion does not confirm insertion; only the insertion notice does", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
+    await emit("app-state", { ...processing, phase: "injecting", stage: "inserting" });
+    expect(screen.getByText("入力中")).toBeTruthy();
+    await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
+    expect(screen.queryByRole("status")).toBeNull();
+
+    await emit("insertion-notice", { outcome: "dictation_inserted", detail: null, durationMs: 1200 });
+    expect(screen.getByRole("status").textContent).toContain("挿入済み");
+    await act(async () => { vi.advanceTimersByTime(1200); });
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("failed insertion can explicitly copy its result; unverified delivery only gives guidance", async () => {
+  render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
+  await emit("app-state", { ...processing, phase: "error", stage: "error" });
+  const recoverable = { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 1 };
+  await emit("insertion-notice", recoverable);
+  expect(copyFailedInsertion).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "結果をコピー" }));
+  expect(await screen.findByText("Ctrl+V で貼り付け")).toBeTruthy();
+  expect(copyFailedInsertion).toHaveBeenCalledExactlyOnceWith(1);
+  expect(copyToClipboard).not.toHaveBeenCalled();
+
+  await emit("insertion-notice", { ...recoverable, outcome: "paste_unverified", recoveryOperationId: null });
+  expect(screen.queryByRole("button")).toBeNull();
+  await emit("insertion-notice", { ...recoverable, outcome: "clipboard_only", recoveryOperationId: null });
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("clipboard errors let the user try again within the same notice", async () => {
+  vi.mocked(copyFailedInsertion).mockRejectedValueOnce(new Error("clipboard busy"));
+  render(<I18nProvider language="en"><RecordingOverlay /></I18nProvider>);
+  await emit("insertion-notice", { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 5 });
+  const button = screen.getByRole("button", { name: "Copy result" });
+  fireEvent.click(button);
+  expect(await screen.findByText("Copy failed")).toBeTruthy();
+  fireEvent.click(button);
+  expect(await screen.findByText("Paste with Ctrl+V")).toBeTruthy();
+});
+
+test("a new take waiting for its model does not bring back a previous insertion notice if cancelled", async () => {
+  render(<I18nProvider language="en"><RecordingOverlay /></I18nProvider>);
+  await emit("app-state", { ...processing, phase: "completed", stage: "completed" });
+  await emit("insertion-notice", { outcome: "dictation_inserted", detail: null, durationMs: 1200 });
+  expect(screen.getByText("Inserted")).toBeTruthy();
+
+  await emit("app-state", { ...processing, stage: "preparing_model", operationId: 2 });
+  expect(screen.getByText("Preparing speech model")).toBeTruthy();
+  await emit("app-state", { ...processing, phase: "idle", stage: "idle", operationId: 2 });
+  expect(screen.queryByRole("status")).toBeNull();
 });

@@ -213,6 +213,10 @@ export async function cancelRecording(): Promise<void> {
   return invoke("cancel_recording");
 }
 
+export function copyFailedInsertion(operationId: number): Promise<void> {
+  return invoke("copy_failed_insertion", { operationId });
+}
+
 // Outside Tauri (a browser preview) saves are kept in memory for the page.
 let browserSettings: SettingsSnapshot = { settings: defaultSettings, revision: 0 };
 

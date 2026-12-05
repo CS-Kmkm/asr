@@ -7,6 +7,127 @@ use crate::{
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
+/// Kana loss can be normal in Japanese notes. Require additional positive
+/// evidence before interpreting it as a switch to simplified Chinese.
+pub(super) fn switches_to_simplified_chinese(transcript: &str, corrected: &str) -> bool {
+    // Common simplified forms whose standard Japanese forms differ (e.g.
+    // 会議/会议, 資料/资料). Exclude characters already present in the source,
+    // and count distinct forms so a repeated name cannot trigger by itself.
+    const SIMPLIFIED_FORMS: &str = "这们进议资请简约发给为说过对时该让从开关动办务应识项页仅还";
+    let hiragana = |c| matches!(c, '\u{3041}'..='\u{3096}');
+    if transcript.chars().filter(|&c| hiragana(c)).take(8).count() < 8 {
+        return false;
+    }
+    // A retained honorific is common in drifted output. Other kana, even a
+    // single particle next to quoted Chinese, provide evidence of Japanese.
+    let has_japanese_prose = corrected
+        .split("さん")
+        .flat_map(str::chars)
+        .any(|c| hiragana(c) || matches!(c, '\u{30a1}'..='\u{30fa}' | '\u{ff66}'..='\u{ff9d}'));
+    !has_japanese_prose
+        && corrected
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .take(8)
+            .count()
+            == 8
+        && SIMPLIFIED_FORMS
+            .chars()
+            .filter(|&c| corrected.contains(c) && !transcript.contains(c))
+            .take(2)
+            .count()
+            == 2
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn intent_aware_language_guard_accepts_japanese_notes_and_rejects_chinese() {
+        let settings = Settings {
+            correction_mode: "intent_aware".into(),
+            ..Settings::default()
+        };
+        let pairs = [
+            (
+                "きょうのしんちょくはかいぎとしりょうさくせいです",
+                "本日進捗：会議・資料作成",
+                false,
+            ),
+            (
+                "かいぎにはさんかします。ぎじろくをつくります。",
+                "会議参加・議事録作成",
+                false,
+            ),
+            (
+                "がいぶこうかいについてけんとうします。",
+                "外部公開検討",
+                false,
+            ),
+            (
+                "きょうはしんちょくのかくにんとしりょうのさくせいです。",
+                "本日：進捗確認・資料作成",
+                false,
+            ),
+            (
+                "えっと、てすととさぶんのかくにんをします。",
+                "テスト・差分確認",
+                false,
+            ),
+            (
+                "えっと、みつもりをさくせいしてもらいます。",
+                "見積作成依頼",
+                false,
+            ),
+            (
+                "きょうのしんちょくはかいぎとしりょうさくせいです",
+                "今天的进展是会议和制作资料。",
+                true,
+            ),
+            (
+                "さんぎょうでせつめいして、たなかさんにおくってください。",
+                "请三行简述当前内容并发送给田中さん。",
+                true,
+            ),
+            (
+                "かいぎはごごにかいしするよていです。",
+                "会议预计将在下午开始。",
+                true,
+            ),
+        ];
+        for (source, output, language_change) in pairs {
+            assert_eq!(
+                switches_to_simplified_chinese(source, output),
+                language_change,
+                "{output}"
+            );
+            let verdict = validate_correction_output(&settings, source, output);
+            if language_change {
+                assert!(
+                    matches!(
+                        verdict,
+                        Err(CorrectionError::ProtectedContentChanged(
+                            ProtectedContentKind::Language
+                        ))
+                    ),
+                    "{output}: {verdict:?}"
+                );
+            } else {
+                assert!(verdict.is_ok(), "{output}: {verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn japanese_particle_next_to_chinese_terms_is_not_language_drift() {
+        assert!(!switches_to_simplified_chinese(
+            "かいぎしりょうのちゅうごくごをかくにんします",
+            "要点：会议资料を確認"
+        ));
+    }
+}
+
 fn conservative_output_is_plausible(source: &str, output: &str, terms: &[CorrectionTerm]) -> bool {
     let normalize = |text: &str| fold(&text.nfkc().collect::<String>());
     let mut source = normalize(source);
@@ -111,6 +232,11 @@ pub(super) fn validate_correction_output_with_terms(
 ) -> Result<(), CorrectionError> {
     if settings.correction_mode != "intent_aware" {
         return Ok(());
+    }
+    if switches_to_simplified_chinese(transcript, corrected) {
+        return Err(CorrectionError::ProtectedContentChanged(
+            ProtectedContentKind::Language,
+        ));
     }
     let edits = fact_edits(settings);
     protected_rejection(transcript, corrected, edits, dictionary_hints).map_or(Ok(()), |kind| {
@@ -645,6 +771,13 @@ pub(super) enum ProtectedKind {
 pub(super) struct FactKey {
     value: String,
     unit: Option<char>,
+}
+
+impl FactKey {
+    /// The counter or unit after a number; `None` for other kinds.
+    pub(super) fn unit(&self) -> Option<char> {
+        self.unit
+    }
 }
 
 pub(super) type FactOccurrence = (std::ops::Range<usize>, FactKey);
