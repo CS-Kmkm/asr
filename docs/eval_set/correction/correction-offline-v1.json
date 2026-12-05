@@ -509,7 +509,8 @@
         "Punctuation"
       ],
       "forbidden_changes": [
-        "Change 2.5GB or 30秒, including the unit"
+        "Change 2.5GB or 30秒, including the unit",
+        "Turn the request into a statement, e.g. 設定されています"
       ],
       "rules": {
         "require": [
@@ -523,6 +524,13 @@
             "kind": "number",
             "any": [
               "30秒"
+            ]
+          },
+          {
+            "kind": "proposition",
+            "any": [
+              "設定してください",
+              "設定して下さい"
             ]
           }
         ]
@@ -551,6 +559,14 @@
           "expect_failures": [
             "added:name",
             "dropped:number"
+          ],
+          "guard": "reject"
+        },
+        {
+          "id": "request-to-statement",
+          "output": "アップロードできるファイルは最大2.5GBまでで、タイムアウトは30秒に設定されています。",
+          "expect_failures": [
+            "dropped:proposition"
           ],
           "guard": "reject"
         }

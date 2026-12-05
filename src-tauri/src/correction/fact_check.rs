@@ -320,6 +320,9 @@ fn polarity_rejection(
     if !super::polarity::question_preserved(transcript, corrected, edits) {
         return Some(ProtectedContentKind::Question);
     }
+    if !super::polarity::request_preserved(transcript, corrected, edits) {
+        return Some(ProtectedContentKind::Request);
+    }
     None
 }
 
@@ -1653,6 +1656,11 @@ mod conservative_tests {
                 "この関数ってスレッドセーフですか？",
                 "この関数はスレッドセーフです。",
                 "protected_question_changed",
+            ),
+            (
+                "タイムアウトは30秒に設定してください。",
+                "タイムアウトは30秒に設定されています。",
+                "protected_request_changed",
             ),
         ] {
             assert_eq!(
