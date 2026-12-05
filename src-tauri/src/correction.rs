@@ -129,6 +129,7 @@ pub(crate) enum ProtectedContentKind {
     Negation,
     Question,
     Request,
+    SelfCorrection,
     Language,
 }
 
@@ -143,6 +144,7 @@ impl ProtectedContentKind {
             Self::Negation => "protected_negation_changed",
             Self::Question => "protected_question_changed",
             Self::Request => "protected_request_changed",
+            Self::SelfCorrection => "protected_self_correction_changed",
             Self::Language => "protected_language_changed",
         }
     }
