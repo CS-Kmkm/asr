@@ -87,6 +87,7 @@ export const defaultSettings: Settings = {
     translate: ["Ctrl+Shift+Y"],
     ask: ["Ctrl+Shift+A"],
     edit: ["Ctrl+Shift+E"],
+    pasteLast: [],
   },
   translationHotkey: "Ctrl+Shift+T",
   translationInstruction: "",

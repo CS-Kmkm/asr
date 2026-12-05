@@ -401,6 +401,11 @@ const SHORTCUT_MODES: [(&str, ShortcutMode); 4] = [
     ("edit", |shortcuts| &mut shortcuts.edit),
 ];
 
+/// The JSON key of the optional Paste last result chord list in `shortcuts`.
+/// Unlike the voice modes it may be empty or missing (settings from before
+/// it existed), has no default chord and no legacy scalar mirror.
+const PASTE_LAST_KEY: &str = "pasteLast";
+
 fn default_chords(mode: ShortcutMode) -> Vec<String> {
     std::mem::take(mode(&mut VoiceShortcuts::default()))
 }
@@ -559,6 +564,17 @@ fn repair_shortcut_lists(
             repairs.push(format!("shortcuts.{key}"));
         }
     }
+    // A missing list is valid (it predates the action); only an unreadable
+    // one is replaced, with no chord.
+    let readable = shortcuts.get(PASTE_LAST_KEY).is_none_or(|chords| {
+        chords
+            .as_array()
+            .is_some_and(|chords| chords.iter().all(serde_json::Value::is_string))
+    });
+    if !readable {
+        shortcuts.insert(PASTE_LAST_KEY.into(), serde_json::json!([]));
+        repairs.push(format!("shortcuts.{PASTE_LAST_KEY}"));
+    }
 }
 
 /// Values used in memory in place of stored fields this build cannot read.
@@ -653,6 +669,12 @@ fn repair_shortcut_routes(settings: &mut Settings, repairs: &mut SettingsRepairs
             *mode(&mut settings.shortcuts) = default_chords(mode);
             repairs.push(format!("shortcuts.{key}"));
         }
+    }
+    let mut candidate = defaults.clone();
+    candidate.shortcuts.paste_last = settings.shortcuts.paste_last.clone();
+    if !routable(&candidate) {
+        settings.shortcuts.paste_last = Vec::new();
+        repairs.push(format!("shortcuts.{PASTE_LAST_KEY}"));
     }
     let candidate = Settings {
         translation_hotkey: settings.translation_hotkey.clone(),
@@ -753,6 +775,15 @@ fn merge_over_stored(
                         kept_modes.push(index);
                     } else {
                         saved.insert((*mode).into(), incoming.clone());
+                    }
+                }
+                if let Some(incoming) = modes.get(PASTE_LAST_KEY) {
+                    if !unchanged_fallback(
+                        &format!("shortcuts.{PASTE_LAST_KEY}"),
+                        fallback["shortcuts"].get(PASTE_LAST_KEY),
+                        incoming,
+                    ) {
+                        saved.insert(PASTE_LAST_KEY.into(), incoming.clone());
                     }
                 }
                 continue;
@@ -4156,6 +4187,96 @@ mod tests {
         assert!(!repairs.contains("shortcuts.edit"));
         assert_eq!(stored_settings_raw(&storage), raw);
         assert!(settings_backups(&storage).is_empty());
+    }
+
+    #[test]
+    fn paste_last_defaults_to_no_chord_and_settings_without_it_load_unchanged() {
+        let defaults = Settings::default();
+        assert!(defaults.shortcuts.paste_last.is_empty());
+        let value = serde_json::to_value(&defaults).unwrap();
+        assert_eq!(value["shortcuts"]["pasteLast"], serde_json::json!([]));
+
+        // A row written before the action existed.
+        let storage = Storage::in_memory().unwrap();
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["shortcuts"]["dictate"] = serde_json::json!(["Ctrl+Alt+V"]);
+        value["shortcuts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pasteLast");
+        store_raw_settings(&storage, &value.to_string());
+        let (settings, repairs) = storage.get_settings_with_repairs().unwrap();
+        assert!(repairs.is_empty());
+        assert!(settings.shortcuts.paste_last.is_empty());
+        assert_eq!(settings.shortcuts.dictate, ["Ctrl+Alt+V"]);
+        // Only the existing scalar mirror is migrated; no chord is added.
+        assert_eq!(
+            stored_settings_value(&storage)["shortcuts"],
+            value["shortcuts"]
+        );
+
+        // A legacy row with scalar hotkeys only.
+        let storage = Storage::in_memory().unwrap();
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("shortcuts");
+        store_raw_settings(&storage, &legacy.to_string());
+        let (settings, repairs) = storage.get_settings_with_repairs().unwrap();
+        assert!(repairs.is_empty());
+        assert!(settings.shortcuts.paste_last.is_empty());
+        assert_eq!(settings.shortcuts.dictate, defaults.shortcuts.dictate);
+    }
+
+    #[test]
+    fn a_paste_last_chord_is_saved_cleared_and_repaired_on_its_own() {
+        let storage = Storage::in_memory().unwrap();
+        let mut settings = storage.get_settings().unwrap();
+        settings.shortcuts.paste_last = vec!["Ctrl+Alt+P".into()];
+        storage.update_settings(&settings).unwrap();
+        assert_eq!(
+            stored_settings_value(&storage)["shortcuts"]["pasteLast"],
+            serde_json::json!(["Ctrl+Alt+P"])
+        );
+        assert_eq!(
+            storage.get_settings().unwrap().shortcuts.paste_last,
+            ["Ctrl+Alt+P"]
+        );
+        settings.shortcuts.paste_last.clear();
+        storage.update_settings(&settings).unwrap();
+        assert!(storage
+            .get_settings()
+            .unwrap()
+            .shortcuts
+            .paste_last
+            .is_empty());
+        assert_eq!(
+            stored_settings_value(&storage)["shortcuts"]["pasteLast"],
+            serde_json::json!([])
+        );
+
+        // An unreadable or unroutable list loses only its own chords.
+        for broken in [
+            serde_json::json!("Ctrl+Alt+P"),
+            serde_json::json!(["Ctrl+Shift+NotAKey"]),
+            serde_json::json!([
+                "Ctrl+Alt+1",
+                "Ctrl+Alt+2",
+                "Ctrl+Alt+3",
+                "Ctrl+Alt+4",
+                "Ctrl+Alt+5"
+            ]),
+        ] {
+            let storage = Storage::in_memory().unwrap();
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            value["shortcuts"]["pasteLast"] = broken.clone();
+            value["shortcuts"]["ask"] = serde_json::json!(["Ctrl+Alt+A"]);
+            let raw = value.to_string();
+            store_raw_settings(&storage, &raw);
+            let (settings, repairs) = storage.get_settings_with_repairs().unwrap();
+            assert!(settings.shortcuts.paste_last.is_empty(), "{broken}");
+            assert_eq!(settings.shortcuts.ask, ["Ctrl+Alt+A"], "{broken}");
+            assert_eq!(repairs.fields(), ["shortcuts.pasteLast"], "{broken}");
+            assert_eq!(stored_settings_raw(&storage), raw, "{broken}");
+        }
     }
 
     #[test]

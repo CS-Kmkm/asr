@@ -59,6 +59,7 @@ const fieldLabels = {
   "shortcuts.translate": "Voice Translate shortcuts",
   "shortcuts.ask": "Ask Anything shortcuts",
   "shortcuts.edit": "Speak to edit shortcuts",
+  "shortcuts.pasteLast": "Paste last result",
   [UNREADABLE_ROW]: "All settings (the stored settings could not be read)",
 } satisfies Record<string, MessageKey>;
 

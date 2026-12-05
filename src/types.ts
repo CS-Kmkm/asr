@@ -51,7 +51,7 @@ export interface Settings {
   cloudConsents: string[];
   livePreviewEnabled: boolean | null;
   cloudLivePreviewEnabled: boolean;
-  shortcuts: Record<ShortcutMode, string[]>;
+  shortcuts: VoiceShortcuts;
   holdToTalk: Record<ShortcutMode, boolean>;
   translationHotkey: string;
   translationInstruction: string;
@@ -133,6 +133,9 @@ export const uiLocaleRegistry = [
 export type UiLanguage = (typeof uiLocaleRegistry)[number]["tag"];
 export type Theme = "system" | "light" | "dark";
 export type ShortcutMode = "dictate" | "translate" | "ask" | "edit";
+/** Voice mode chords (one to four each) and the optional Paste last result chords (zero to four). */
+export type VoiceShortcuts = Record<ShortcutMode, string[]> & { pasteLast: string[] };
+export type ShortcutAction = ShortcutMode | "pasteLast";
 export const speechLocaleRegistry = [
   { tag: "ja-JP", label: "Japanese (Japan)" },
   { tag: "en-US", label: "English (United States)" },

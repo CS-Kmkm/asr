@@ -7,7 +7,7 @@ import { AiCorrectionSettings } from "../components/AiCorrectionSettings";
 import { RecentAppPicker } from "../components/RecentAppPicker";
 import { stylePresets, profileCategories } from "../stylePresets";
 import { SettingsRepairBanner } from "../components/SettingsRepairBanner";
-import type { AudioDevice, AudioLevel, ScopedStyleProfile, Settings, ShortcutMode, StyleProfile } from "../types";
+import type { AudioDevice, AudioLevel, ScopedStyleProfile, Settings, ShortcutAction, ShortcutMode, StyleProfile } from "../types";
 import { speechLocaleRegistry, translationLanguageRegistry, uiLocaleRegistry } from "../types";
 import { getShortcutWarning, startMicrophoneTest, stopMicrophoneTest } from "../api";
 import { translateAppMessage, useI18n } from "../i18n";
@@ -38,7 +38,7 @@ export function isCancelKeyChord(chord: string): boolean {
 }
 
 // Inactive shortcuts arrive as "Action (chord)" with the English action label.
-const shortcutActionLabels = ["Dictation", "Selected-text translation", "Voice Translate", "Speak to edit", "Ask Anything"] as const;
+const shortcutActionLabels = ["Dictation", "Selected-text translation", "Voice Translate", "Speak to edit", "Ask Anything", "Paste last result"] as const;
 
 function isValidProfileScope(scope: string): boolean {
   if (Array.from(scope).length > 80 || scope.trim() !== scope) return false;
@@ -227,26 +227,31 @@ export function SettingsPage({
     setShortcutError(null);
   }
 
-  function setShortcut(mode: ShortcutMode, index: number, value: string) {
-    const next = { ...shortcuts, [mode]: [...shortcuts[mode]] };
-    next[mode][index] = value;
-    saveShortcuts(next);
+  // Paste last result is optional: it may have no shortcut at all.
+  const pasteLast = shortcuts.pasteLast ?? [];
+  const chordsOf = (mode: ShortcutAction) => (mode === "pasteLast" ? pasteLast : shortcuts[mode]);
+  const minimumShortcuts = (mode: ShortcutAction) => (mode === "pasteLast" ? 0 : 1);
+
+  function setShortcut(mode: ShortcutAction, index: number, value: string) {
+    const chords = [...chordsOf(mode)];
+    chords[index] = value;
+    saveShortcuts({ ...shortcuts, [mode]: chords });
   }
 
-  function addShortcut(mode: ShortcutMode) {
-    if (shortcuts[mode].length >= 4) return;
-    saveShortcuts({ ...shortcuts, [mode]: [...shortcuts[mode], ""] });
+  function addShortcut(mode: ShortcutAction) {
+    if (chordsOf(mode).length >= 4) return;
+    saveShortcuts({ ...shortcuts, [mode]: [...chordsOf(mode), ""] });
   }
 
-  function removeShortcut(mode: ShortcutMode, index: number) {
-    if (shortcuts[mode].length <= 1) return;
-    saveShortcuts({ ...shortcuts, [mode]: shortcuts[mode].filter((_, item) => item !== index) });
+  function removeShortcut(mode: ShortcutAction, index: number) {
+    if (chordsOf(mode).length <= minimumShortcuts(mode)) return;
+    saveShortcuts({ ...shortcuts, [mode]: chordsOf(mode).filter((_, item) => item !== index) });
   }
 
   function commitShortcuts() {
     if ([...Object.values(shortcuts).flat(), translationHotkey].some((chord) => !normalizeShortcutText(chord))) { setShortcutError(t("Unsupported shortcut key")); return; }
     const next = Object.fromEntries(Object.entries(shortcuts).map(([mode, chords]) => [mode, chords.map((chord) => normalizeShortcutText(chord) ?? chord.trim())])) as Settings["shortcuts"];
-    if (Object.values(next).some((chords) => chords.length < 1 || chords.length > 4 || chords.some((chord) => !chord))) {
+    if (Object.entries(next).some(([mode, chords]) => chords.length < minimumShortcuts(mode as ShortcutAction) || chords.length > 4 || chords.some((chord) => !chord))) {
       setShortcutError(t("Each voice mode needs one to four non-empty shortcuts."));
       return;
     }
@@ -261,7 +266,7 @@ export function SettingsPage({
     };
     const previousCollisions = collisions(settings.shortcuts, settings.translationHotkey);
     const nextCollisions = collisions(next, translationHotkey.trim());
-    const collisionOrder = ["dictate", "selected-text-translate", "translate", "edit", "ask"];
+    const collisionOrder = ["dictate", "selected-text-translate", "translate", "edit", "ask", "pasteLast"];
     const newCollision = [...nextCollisions].find(([chord, actions]) => actions.length > 1
       && JSON.stringify([...actions].sort()) !== JSON.stringify([...(previousCollisions.get(chord) ?? [])].sort()));
     if (!translationHotkey.trim() || newCollision) {
@@ -272,7 +277,8 @@ export function SettingsPage({
           : losingAction === "dictate" ? t("Dictation shortcuts")
             : losingAction === "translate" ? t("Voice Translate shortcuts")
               : losingAction === "edit" ? t("Speak to edit shortcuts")
-                : t("Ask Anything shortcuts");
+                : losingAction === "pasteLast" ? t("Paste last result")
+                  : t("Ask Anything shortcuts");
         setShortcutError(`${t("This shortcut conflicts with")} ${actionLabel}.`);
       } else {
         setShortcutError(t("Shortcuts must be non-empty and unique across all actions."));
@@ -399,6 +405,21 @@ export function SettingsPage({
               </div>)}
             </div>} />
         ))}
+        <SettingRow title={t("Paste last result")}
+          detail={t("Inserts the latest result into the focused field again. Off until you add a shortcut.")}
+          detailMode="inline"
+          help={t("Pastes the text that the most recent Dictation, Voice Translate, Speak to edit or selected-text translation inserted, or tried to insert, into the field focused now. Ask results are not included. It records no audio, sends nothing to an AI provider and does not change History; only a usage count without any text is kept. The text is kept only in memory until the app closes or History is deleted. It works only while no other operation is running. Add up to four shortcuts; remove them all to turn it off.")}
+          control={<div className="shortcut-list">
+            <div className="shortcut-toolbar">
+              {pasteLast.length === 0 && <span className="settings-note">{t("No shortcut")}</span>}
+              <IconButton icon="add" label={t("Add shortcut")} context={t("Paste last result")} disabled={pasteLast.length >= 4} onClick={() => addShortcut("pasteLast")} />
+            </div>
+            {pasteLast.map((chord, index) => <div className="shortcut-item" key={`pasteLast-${index}`}>
+              <ShortcutField label={`${t("Paste last result")} ${index + 1}`} value={chord} onChange={(value) => setShortcut("pasteLast", index, value)} conflict={[...Object.entries(shortcuts).flatMap(([other, values]) => values.filter((_, otherIndex) => other !== "pasteLast" || otherIndex !== index)), translationHotkey].some((other) => normalizeShortcutText(other) !== null && normalizeShortcutText(other) === normalizeShortcutText(chord))} />
+              <IconButton icon="trash" label={`${t("Remove shortcut")} ${chord || index + 1}`} onClick={() => removeShortcut("pasteLast", index)} />
+              {isCancelKeyChord(chord) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
+            </div>)}
+          </div>} />
         {shortcutError && <p className="settings-error" role="alert">{shortcutError}</p>}
         {inactiveStartupShortcuts.length > 0 && <p className="settings-error" role="alert">{t("Some saved shortcuts could not be activated at startup. Change them in Settings and restart to verify.")} {t("Inactive shortcuts:")} {inactiveStartupShortcuts.map((entry) => {
           const action = shortcutActionLabels.find((label) => entry.startsWith(`${label} (`));

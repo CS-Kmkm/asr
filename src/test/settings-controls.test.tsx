@@ -4,7 +4,7 @@ import { CommitField, GainSlider, StepSlider, validateEnvironmentName, validateM
 import { normalizeShortcutText, ShortcutField, shortcutFromEvent } from "../components/ShortcutField";
 import { AiCorrectionSettings } from "../components/AiCorrectionSettings";
 import { SettingsPage } from "../pages/SettingsPage";
-import { I18nProvider } from "../i18n";
+import { I18nProvider, translateAppMessage } from "../i18n";
 import { defaultSettings, setShortcutCapture } from "../api";
 import { useNoticeQueue } from "../hooks/useNoticeQueue";
 
@@ -334,4 +334,49 @@ test("overlapping recorder starts keep only the latest activation when IPC compl
   fireEvent.keyDown(screen.getByRole("textbox", { name: "Shortcut" }), { key: "a", code: "KeyA", ctrlKey: true });
   expect(change.mock.calls).toEqual([["Ctrl+A"]]);
   expect(vi.mocked(setShortcutCapture).mock.calls.at(-1)).toEqual([activations[1].id, false]);
+});
+
+test("Paste last result has no default shortcut and its row sets, clears and localizes it", () => {
+  const save = vi.fn();
+  const view = (settings: typeof defaultSettings, language: "en" | "ja" = "en") => <I18nProvider language={language}><SettingsPage section="shortcuts" settings={settings} onSave={save} devices={[]} recording={false} /></I18nProvider>;
+  const saveShortcuts = () => fireEvent.click(screen.getByRole("button", { name: "Save shortcuts" }));
+  expect(defaultSettings.shortcuts.pasteLast).toEqual([]);
+  const app = render(view(defaultSettings));
+  expect(screen.getByText("No shortcut")).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Paste last result 1" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Add shortcut: Paste last result" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Paste last result 1" }), { target: { value: "Ctrl+Alt+P" } });
+  saveShortcuts();
+  expect(save).toHaveBeenLastCalledWith({ shortcuts: { ...defaultSettings.shortcuts, pasteLast: ["Ctrl+Alt+P"] }, translationHotkey: defaultSettings.translationHotkey });
+
+  const withChord = { ...defaultSettings, shortcuts: { ...defaultSettings.shortcuts, pasteLast: ["Ctrl+Alt+P"] } };
+  app.rerender(view(withChord));
+  fireEvent.click(screen.getByRole("button", { name: "Remove shortcut Ctrl+Alt+P" }));
+  expect(screen.getByText("No shortcut")).toBeTruthy();
+  saveShortcuts();
+  expect(save).toHaveBeenLastCalledWith({ shortcuts: { ...defaultSettings.shortcuts, pasteLast: [] }, translationHotkey: defaultSettings.translationHotkey });
+
+  // A chord another action uses is refused before saving.
+  save.mockClear();
+  app.rerender(view(defaultSettings));
+  fireEvent.click(screen.getByRole("button", { name: "Add shortcut: Paste last result" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Paste last result 1" }), { target: { value: defaultSettings.shortcuts.edit[0] } });
+  saveShortcuts();
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toContain("This shortcut conflicts with Paste last result.");
+
+  app.unmount();
+  render(view(withChord, "ja"));
+  expect(screen.getAllByText("直前の結果を貼り付け").length).toBeGreaterThan(0);
+  expect(screen.getByRole("button", { name: "ショートカットを追加: 直前の結果を貼り付け" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "直前の結果を貼り付け 1" })).toHaveProperty("value", "Ctrl+Alt+P");
+  expect(screen.getByText("直前の結果を、いまフォーカスしている入力欄にもう一度挿入します。ショートカットを追加するまでオフです。")).toBeTruthy();
+});
+
+test("backend Paste last result messages are localized", () => {
+  expect(translateAppMessage("ja", "at most four shortcuts are allowed: Paste last result")).toBe("ショートカットは4個までです。: 直前の結果を貼り付け");
+  expect(translateAppMessage("ja", "shortcuts must be unique across all actions: Speak to edit (Ctrl+Shift+E), Paste last result (Ctrl+Shift+E)")).toContain("直前の結果を貼り付け (Ctrl+Shift+E)");
+  expect(translateAppMessage("ja", "No result to paste yet.")).toBe("貼り付ける結果がまだありません。");
+  expect(translateAppMessage("ja", "Another operation is running. Try again when it finishes.")).toBe("別の処理を実行中です。終了してからもう一度お試しください。");
 });

@@ -8,7 +8,7 @@ use crate::{
     live_dictation, model_identity,
     sessions::{AskSession, EditSession},
     shortcuts,
-    state::PipelineLifecycle,
+    state::{LastInsertion, PipelineLifecycle},
     types::{self, GpuDiagnostics, ModelStatus, Settings},
     worker_command_for_settings, ASR_MODEL_LOAD_TIMEOUT, ASR_REQUEST_TIMEOUT,
 };
@@ -64,6 +64,10 @@ pub(crate) struct Services {
     pub(crate) shortcut_routes: Mutex<shortcuts::Routes>,
     pub(crate) shortcut_capture: Mutex<shortcuts::CaptureLease>,
     pub(crate) shortcut_hold: Mutex<shortcuts::HoldLease>,
+    /// Ignores key repeats of a held Paste last result chord.
+    pub(crate) paste_last_press: Mutex<shortcuts::PressLatch>,
+    /// What Paste last result re-inserts; memory only.
+    pub(crate) last_insertion: LastInsertion,
     /// Saved shortcuts not dispatched since startup, named by action and
     /// chord: collision losers and chords the OS refused.
     pub(crate) inactive_shortcuts: Mutex<Vec<String>>,
@@ -110,6 +114,8 @@ impl Services {
             inactive_shortcuts: Mutex::new(Vec::new()),
             shortcut_capture: Mutex::new(shortcuts::CaptureLease::default()),
             shortcut_hold: Mutex::new(shortcuts::HoldLease::default()),
+            paste_last_press: Mutex::new(shortcuts::PressLatch::default()),
+            last_insertion: LastInsertion::default(),
             settings_update: tokio::sync::Mutex::new(()),
             microphone_test: tokio::sync::Mutex::new(MicrophoneTestState::default()),
             cancel_chord_registered: Mutex::new(false),

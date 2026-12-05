@@ -1451,7 +1451,7 @@ fn handle_shortcut(app: AppHandle, shortcut: Shortcut) {
         shortcuts::Action::Translate => Some(PipelineMode::Translate),
         shortcuts::Action::Edit => Some(PipelineMode::Edit),
         shortcuts::Action::Ask => Some(PipelineMode::Ask),
-        shortcuts::Action::SelectedText => None,
+        shortcuts::Action::SelectedText | shortcuts::Action::PasteLast => None,
     };
     let hold_mode = if let Some(mode) = mode {
         let settings = match app.state::<Storage>().get_settings() {
@@ -1502,6 +1502,17 @@ fn handle_shortcut(app: AppHandle, shortcut: Shortcut) {
         shortcuts::Action::SelectedText => {
             tauri::async_runtime::spawn(commands::translate_selection(app))
         }
+        shortcuts::Action::PasteLast => {
+            // One paste per physical press: key repeats are ignored.
+            let fresh = services
+                .paste_last_press
+                .lock()
+                .is_ok_and(|mut latch| latch.press(shortcut));
+            if !fresh {
+                return;
+            }
+            tauri::async_runtime::spawn(pipeline::paste_last::run(app.clone(), route.text))
+        }
     };
 }
 
@@ -1540,6 +1551,9 @@ async fn held_voice_mode(
 }
 
 fn release_shortcut(app: AppHandle, shortcut: Shortcut) {
+    if let Ok(mut latch) = app.state::<Services>().paste_last_press.lock() {
+        latch.release(shortcut);
+    }
     let owned = app
         .state::<Services>()
         .shortcut_hold

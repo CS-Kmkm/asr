@@ -22,6 +22,7 @@ pub(crate) fn classify_ai_stage(result: Result<String, CorrectionError>) -> AiSt
 mod ask;
 mod dictate_translate;
 mod edit;
+pub(crate) mod paste_last;
 mod routing;
 pub(crate) mod setup_tests;
 pub(crate) mod speculative;
