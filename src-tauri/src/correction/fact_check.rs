@@ -306,6 +306,9 @@ fn conservative_rejection(
             return Some(reason);
         }
     }
+    if !repair_targets_preserved(transcript, corrected, dictionary_hints) {
+        return Some(ProtectedContentKind::SelfCorrection);
+    }
     polarity_rejection(transcript, corrected, edits)
 }
 
@@ -320,7 +323,91 @@ fn polarity_rejection(
     if !super::polarity::question_preserved(transcript, corrected, edits) {
         return Some(ProtectedContentKind::Question);
     }
+    if !super::polarity::request_preserved(transcript, corrected, edits) {
+        return Some(ProtectedContentKind::Request);
+    }
     None
+}
+
+/// The most letters between a Japanese repair cue and the start of its
+/// replacement word (東京じゃなくて、えっと|大阪): separators and fillers.
+const REPAIR_TARGET_GAP: usize = 6;
+
+/// The speaker's final choice after a Japanese repair cue must survive:
+/// 東京じゃなくて大阪オフィスでした keeps 大阪オフィス, whether the output
+/// resolves the correction (大阪オフィスです) or keeps it verbatim. Dropping the
+/// whole correction leaves the superseded value standing as a wrong fact.
+///
+/// Only the last non-ASCII cue of each sentence counts, so in
+/// いや、大阪じゃなくて名古屋 or 大阪、いや名古屋、いや、やっぱり大阪 only the
+/// final choice is protected. いや and 違う count only at the start of a
+/// sentence or after punctuation or a space (not in 使いやすい or 間違う).
+///
+/// The target is the first kanji or katakana run starting within a few
+/// letters after that cue, and the output must contain its first two
+/// letters, so 大阪オフィス, 大阪本社 and 大阪行きます pass as 大阪のオフィス,
+/// 大阪の本社 and 大阪に行きます. Kanji numerals are left to the number check
+/// (三時じゃなくて四時 -> 4時); hiragana-only words (あさって), single
+/// letters and English cues are not checked. A target that a dictionary
+/// reading may respell is skipped.
+pub(super) fn repair_targets_preserved(
+    source: &str,
+    output: &str,
+    dictionary_hints: &[CorrectionTerm],
+) -> bool {
+    let source = source.nfkc().collect::<String>();
+    let output = output.nfkc().collect::<String>();
+    // 1 for katakana, 2 for kanji, 0 otherwise (including kanji numerals).
+    let script = |c: char| match c {
+        _ if KANJI_NUMERALS.contains(c) => 0,
+        '\u{30a1}'..='\u{30fa}' | '\u{30fc}' => 1,
+        '\u{3005}' | '\u{4e00}'..='\u{9fff}' => 2,
+        _ => 0,
+    };
+    let at_boundary = |sentence: &str, at: usize| {
+        sentence[..at].chars().next_back().is_none_or(|before| {
+            before.is_whitespace() || matches!(before, '、' | ',' | '「' | '(' | '!' | '?')
+        })
+    };
+    source.split(['。', '!', '?', '\n']).all(|sentence| {
+        let last_cue_end = REPAIR_CUES
+            .iter()
+            .filter(|cue| !cue.is_ascii())
+            .flat_map(|cue| {
+                sentence
+                    .match_indices(cue)
+                    .filter(|(at, cue)| {
+                        !matches!(*cue, "いや" | "違う") || at_boundary(sentence, *at)
+                    })
+                    .map(|(at, cue)| at + cue.len())
+            })
+            .max();
+        let Some(after) = last_cue_end else {
+            return true;
+        };
+        let rest = &sentence[after..];
+        let Some((start, first)) = rest
+            .char_indices()
+            .take(REPAIR_TARGET_GAP + 1)
+            .find(|(_, c)| script(*c) != 0)
+        else {
+            return true;
+        };
+        let target = rest[start..]
+            .chars()
+            .take_while(|c| script(*c) == script(first))
+            .take(2)
+            .collect::<String>();
+        target.chars().count() < 2
+            || output.contains(&target)
+            || dictionary_hints.iter().any(|term| {
+                output.contains(&term.surface.nfkc().collect::<String>())
+                    && term
+                        .readings
+                        .iter()
+                        .any(|reading| reading.nfkc().collect::<String>().contains(&target))
+            })
+    })
 }
 
 /// Editing switches that decide which source facts the output may drop.
@@ -383,6 +470,9 @@ fn protected_rejection(
     }
     if !proper_nouns_preserved_with_terms(transcript, corrected, edits, dictionary_hints) {
         return Some(ProtectedContentKind::Name);
+    }
+    if !repair_targets_preserved(transcript, corrected, dictionary_hints) {
+        return Some(ProtectedContentKind::SelfCorrection);
     }
     polarity_rejection(transcript, corrected, edits)
 }
@@ -1594,6 +1684,62 @@ mod conservative_tests {
     }
 
     #[test]
+    fn a_repair_target_must_survive_in_any_form() {
+        let source = "集合場所は東京じゃなくて、えっと大阪オフィスでした。";
+        for output in [
+            "集合場所は大阪オフィスでした。",
+            "集合場所は大阪のオフィスでした。",
+            "集合場所は東京じゃなくて、大阪オフィスでした。",
+        ] {
+            assert!(repair_targets_preserved(source, output, &[]), "{output}");
+        }
+        assert!(!repair_targets_preserved(
+            source,
+            "集合場所は東京オフィスでした。",
+            &[]
+        ));
+        // Hiragana targets and cues without a nearby word are not checked.
+        assert!(repair_targets_preserved(
+            "あした、いやあさって確認して",
+            "あした確認して",
+            &[]
+        ));
+        assert!(repair_targets_preserved(
+            "あの資料はまだ必要です。いや、そうですね",
+            "あの資料はまだ必要です。",
+            &[]
+        ));
+        // Only the final choice of each sentence is protected, and only its
+        // first two letters; kanji numerals are left to the number check.
+        for (source, output) in [
+            ("いや、大阪じゃなくて名古屋です。", "名古屋です。"),
+            ("訂正、火曜じゃなくて水曜です。", "水曜です。"),
+            ("大阪、いや名古屋、いや、やっぱり大阪で。", "大阪で。"),
+            ("東京じゃなくて大阪、違う、名古屋です。", "名古屋です。"),
+            (
+                "会議は三時じゃなくて四時半からです。",
+                "会議は4時半からです。",
+            ),
+            ("東京じゃなくて大阪本社に集合。", "大阪の本社に集合。"),
+            ("東京じゃなくて大阪行きます。", "大阪に行きます。"),
+            ("使いやすい環境を作りたい。", "使いやすい雰囲気を作りたい。"),
+            ("間違うと大変です。", "誤ると大変です。"),
+        ] {
+            assert!(repair_targets_preserved(source, output, &[]), "{source}");
+        }
+        // A dictionary reading may respell the target.
+        let terms = [CorrectionTerm {
+            surface: "GitHub".into(),
+            readings: vec!["ギットハブ".into()],
+        }];
+        assert!(repair_targets_preserved(
+            "GitLabじゃなくてギットハブに置いて",
+            "GitHubに置いて",
+            &terms
+        ));
+    }
+
+    #[test]
     fn number_values_ignore_spelling_but_not_value() {
         for (token, value) in [
             ("3,000", "3000"),
@@ -1653,6 +1799,16 @@ mod conservative_tests {
                 "この関数ってスレッドセーフですか？",
                 "この関数はスレッドセーフです。",
                 "protected_question_changed",
+            ),
+            (
+                "タイムアウトは30秒に設定してください。",
+                "タイムアウトは30秒に設定されています。",
+                "protected_request_changed",
+            ),
+            (
+                "集合場所は東京オフィスです。持ち物はノートパソコンと社員証。あ、集合場所は東京じゃなくて大阪オフィスでした。",
+                "集合場所は東京オフィスです。持ち物はノートパソコンと社員証です。",
+                "protected_self_correction_changed",
             ),
         ] {
             assert_eq!(
