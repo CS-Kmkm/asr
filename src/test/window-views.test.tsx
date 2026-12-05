@@ -241,6 +241,25 @@ test("the Smart key names its routed mode briefly, then the usual label returns"
     expect(screen.getByText("編集中")).toBeTruthy();
     await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only" });
     expect(screen.getByText("スマート：コピーのみ（選択状態が不明）")).toBeTruthy();
+    // Copy-only names why the selection could not be used.
+    await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only", smartReason: "ime_composing" });
+    expect(screen.getByText("スマート：コピーのみ（変換中）")).toBeTruthy();
+    await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only", smartReason: "protected" });
+    expect(screen.getByText("スマート：コピーのみ（保護された入力欄）")).toBeTruthy();
+    await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only", smartReason: "no_target" });
+    expect(screen.getByText("スマート：コピーのみ（入力欄がありません）")).toBeTruthy();
+    await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only", smartReason: "this_app" });
+    expect(screen.getByText("スマート：コピーのみ（このアプリが前面です）")).toBeTruthy();
+    // Unknown or inherited names fall back to the generic copy-only label.
+    for (const smartReason of ["new_reason", "toString"]) {
+      await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "copy_only", smartReason });
+      expect(screen.getByText("スマート：コピーのみ（選択状態が不明）")).toBeTruthy();
+    }
+    // The label lasts as long as the backend keeps the window widened.
+    await emit("voice-mode", { mode: "dictate", targetLanguage: null, smartRoute: "dictate", smartRouteMs: 1_000 });
+    expect(screen.getByText("スマート：文字入力")).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1_200); });
+    expect(screen.queryByText("スマート：文字入力")).toBeNull();
     // A plain Dictate start shows no route.
     await emit("voice-mode", { mode: "dictate", targetLanguage: null });
     expect(screen.queryByText(/スマート/)).toBeNull();

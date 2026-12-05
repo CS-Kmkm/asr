@@ -18,6 +18,10 @@ interface VoiceModeEvent {
   targetLanguage: string | null;
   // What the Smart Dictate/Edit key chose at the press; absent otherwise.
   smartRoute?: SmartRoute | null;
+  // Why a Smart take is copy-only; absent for other routes.
+  smartReason?: string | null;
+  // How long the route is named; the backend widens the window as long.
+  smartRouteMs?: number;
 }
 
 type SmartRoute = "edit" | "dictate" | "copy_only";
@@ -28,7 +32,23 @@ const smartRouteLabels: Record<SmartRoute, MessageKey> = {
   copy_only: "Smart: copy only (selection unknown)",
 };
 
-// How long the recording view names the Smart route before its usual label.
+// Copy-only says why the selection could not be used, so the user knows
+// what to change (focus a field, finish the IME conversion, ...).
+const copyOnlyReasonLabels: Record<string, MessageKey> = {
+  no_target: "Smart: copy only (no text field)",
+  this_app: "Smart: copy only (this app is focused)",
+  protected: "Smart: copy only (protected field)",
+  ime_composing: "Smart: copy only (IME conversion open)",
+  unreadable: "Smart: copy only (selection unknown)",
+};
+
+function smartRouteLabel(route: SmartRoute, reason: string | null | undefined): MessageKey {
+  if (route === "copy_only" && reason && Object.prototype.hasOwnProperty.call(copyOnlyReasonLabels, reason)) return copyOnlyReasonLabels[reason];
+  return smartRouteLabels[route];
+}
+
+// How long the recording view names the Smart route before its usual label,
+// unless the event says otherwise.
 const SMART_ROUTE_MS = 2_500;
 
 // Fixed outcome and reason codes for insertion.
@@ -127,7 +147,7 @@ export function RecordingOverlay() {
   const noticeTimer = useRef<number | undefined>(undefined);
   const [hint, setHint] = useState<string | null>(null);
   const hintTimer = useRef<number | undefined>(undefined);
-  const [smartRoute, setSmartRoute] = useState<SmartRoute | null>(null);
+  const [smartRoute, setSmartRoute] = useState<MessageKey | null>(null);
   const smartRouteTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -205,9 +225,9 @@ export function RecordingOverlay() {
       listen<VoiceModeEvent>("voice-mode", ({ payload }) => {
         setVoiceMode(payload);
         window.clearTimeout(smartRouteTimer.current);
-        const route = payload.smartRoute && payload.smartRoute in smartRouteLabels ? payload.smartRoute : null;
-        setSmartRoute(route);
-        if (route) smartRouteTimer.current = window.setTimeout(() => setSmartRoute(null), SMART_ROUTE_MS);
+        const route = payload.smartRoute && Object.prototype.hasOwnProperty.call(smartRouteLabels, payload.smartRoute) ? payload.smartRoute : null;
+        setSmartRoute(route ? smartRouteLabel(route, payload.smartReason) : null);
+        if (route) smartRouteTimer.current = window.setTimeout(() => setSmartRoute(null), payload.smartRouteMs ?? SMART_ROUTE_MS);
       }),
     ]);
 
@@ -295,7 +315,7 @@ export function RecordingOverlay() {
           {hint
             ? translateAppMessage(language, hint)
             : smartRoute
-            ? t(smartRouteLabels[smartRoute])
+            ? t(smartRoute)
             : voiceMode.mode === "translate"
             ? t("Translating")
             : voiceMode.mode === "edit"

@@ -1346,6 +1346,8 @@ async fn start_owned_recording(
             "targetLanguage": target_language,
             // Shown briefly on the overlay: what the Smart key chose.
             "smartRoute": smart_route.map(crate::smart_dictate::SmartRoute::code),
+            // The overlay shows the route this long, while the window is widened.
+            "smartRouteMs": recording_overlay::SMART_ROUTE_DURATION.as_millis() as u64,
             "smartReason": match smart_route {
                 Some(crate::smart_dictate::SmartRoute::CopyOnly(reason)) => Some(reason.code()),
                 _ => None,
@@ -1355,6 +1357,9 @@ async fn start_owned_recording(
     state.clear_result();
     let live_preview = crate::privacy::live_preview_enabled(&settings);
     recording_overlay::reserve_live_subtitles(draft.is_some() && live_preview);
+    if smart_route.is_some() {
+        recording_overlay::reserve_smart_route();
+    }
     emit_state(
         &app,
         &state,

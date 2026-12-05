@@ -31,6 +31,11 @@ const HINT_DURATION: Duration = Duration::from_secs(3);
 /// so its sentence is readable next to the waveform, for this long.
 const LIVE_NOTICE_WIDTH: f64 = MESSAGE_NOTICE_WIDTH;
 const LIVE_NOTICE_DURATION: Duration = Duration::from_secs(6);
+/// The Smart Dictate/Edit route label (for example "copy only (IME
+/// conversion open)") is longer than the recording label, so the live view
+/// is widened while the overlay shows it. Matches `SMART_ROUTE_MS` in
+/// `RecordingOverlay.tsx`.
+pub(crate) const SMART_ROUTE_DURATION: Duration = Duration::from_millis(2_500);
 /// A take with live recognition shows its partial text as a two-line
 /// subtitle under the recording controls. The size holds from recording
 /// start through processing, so the window never grows when text arrives.
@@ -49,6 +54,12 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the live view is widened for a live notice. Every phase change
 /// ends it.
 static LIVE_NOTICE: AtomicBool = AtomicBool::new(false);
+/// Advanced by every widening, so only the latest widening's timer shrinks
+/// the live view back (a shorter Smart label never cuts a live notice short).
+static WIDENING: AtomicU64 = AtomicU64::new(0);
+/// The next live phase opens widened for the Smart route label, so the
+/// window appears at that size instead of growing right after it is shown.
+static SMART_ROUTE_RESERVED: AtomicBool = AtomicBool::new(false);
 /// Whether this take's live view reserves room for live subtitles. A new
 /// recording or the end of a take clears it.
 static SUBTITLES: AtomicBool = AtomicBool::new(false);
@@ -159,7 +170,8 @@ pub(crate) fn set_phase(app: &AppHandle, phase: &AppPhase) {
 
     let live = phase_view(phase) == PhaseView::Live;
     LIVE.store(live, Ordering::Release);
-    LIVE_NOTICE.store(false, Ordering::Release);
+    let smart_route = SMART_ROUTE_RESERVED.swap(false, Ordering::AcqRel) && live;
+    LIVE_NOTICE.store(smart_route, Ordering::Release);
     if !keeps_subtitles(phase) {
         SUBTITLES.store(false, Ordering::Release);
     }
@@ -169,6 +181,9 @@ pub(crate) fn set_phase(app: &AppHandle, phase: &AppPhase) {
         // recording/processing window size changed.
         let _ = place(&window, current_live_size());
         let _ = window.show();
+        if smart_route {
+            shrink_after(app, SMART_ROUTE_DURATION);
+        }
     } else {
         let _ = window.hide();
     }
@@ -277,9 +292,7 @@ pub(crate) fn show_live_notice(app: &AppHandle, message: &str) {
     let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
         return;
     };
-    let generation = GENERATION.load(Ordering::Acquire);
-    LIVE_NOTICE.store(true, Ordering::Release);
-    let _ = place(&window, current_live_size());
+    widen_live_view(app, &window, LIVE_NOTICE_DURATION);
     let _ = app.emit_to(
         WINDOW_LABEL,
         "overlay-hint",
@@ -288,14 +301,35 @@ pub(crate) fn show_live_notice(app: &AppHandle, message: &str) {
             duration_ms: LIVE_NOTICE_DURATION.as_millis() as u64,
         },
     );
+}
+
+/// Opens the next live phase widened while the overlay names the Smart
+/// Dictate/Edit route, so the label is readable next to the waveform. Call
+/// it before the recording phase is published.
+pub(crate) fn reserve_smart_route() {
+    SMART_ROUTE_RESERVED.store(true, Ordering::Release);
+}
+
+/// Widens the live view for `duration`. The next phase change, or the
+/// timer of the latest widening within the same phase, restores its size.
+fn widen_live_view(app: &AppHandle, window: &tauri::WebviewWindow, duration: Duration) {
+    LIVE_NOTICE.store(true, Ordering::Release);
+    let _ = place(window, current_live_size());
+    shrink_after(app, duration);
+}
+
+/// Restores the normal live size after `duration`, unless the phase changed
+/// or a later widening took over.
+fn shrink_after(app: &AppHandle, duration: Duration) {
+    let generation = GENERATION.load(Ordering::Acquire);
+    let widening = WIDENING.fetch_add(1, Ordering::AcqRel) + 1;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(LIVE_NOTICE_DURATION).await;
+        tokio::time::sleep(duration).await;
         let handle = app.clone();
         // Like a notice timer: only the same live phase is shrunk back.
         let _ = app.run_on_main_thread(move || {
-            if GENERATION.load(Ordering::Acquire) == generation
-                && LIVE_NOTICE.swap(false, Ordering::AcqRel)
+            if is_latest_widening(generation, widening) && LIVE_NOTICE.swap(false, Ordering::AcqRel)
             {
                 if let Some(window) = handle.get_webview_window(WINDOW_LABEL) {
                     let _ = place(&window, current_live_size());
@@ -303,6 +337,10 @@ pub(crate) fn show_live_notice(app: &AppHandle, message: &str) {
             }
         });
     });
+}
+
+fn is_latest_widening(generation: u64, widening: u64) -> bool {
+    GENERATION.load(Ordering::Acquire) == generation && WIDENING.load(Ordering::Acquire) == widening
 }
 
 /// The live view's logical size.
