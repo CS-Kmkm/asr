@@ -9,7 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Kana loss can be normal in Japanese notes. Require additional positive
 /// evidence before interpreting it as a switch to simplified Chinese.
-fn switches_to_simplified_chinese(transcript: &str, corrected: &str) -> bool {
+pub(super) fn switches_to_simplified_chinese(transcript: &str, corrected: &str) -> bool {
     // Common simplified forms whose standard Japanese forms differ (e.g.
     // 会議/会议, 資料/资料). Exclude characters already present in the source,
     // and count distinct forms so a repeated name cannot trigger by itself.
@@ -771,6 +771,13 @@ pub(super) enum ProtectedKind {
 pub(super) struct FactKey {
     value: String,
     unit: Option<char>,
+}
+
+impl FactKey {
+    /// The counter or unit after a number; `None` for other kinds.
+    pub(super) fn unit(&self) -> Option<char> {
+        self.unit
+    }
 }
 
 pub(super) type FactOccurrence = (std::ops::Range<usize>, FactKey);

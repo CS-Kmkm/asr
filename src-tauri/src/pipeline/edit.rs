@@ -2,9 +2,9 @@
 use super::{PipelineContext, RecordedTake};
 use crate::commands::{
     ai_command_error, commit_edit_replacement, completion_persistence_warning,
-    edit_failure_message, edit_persistence_warning, emit_correction_preview,
-    persist_edit_completion, report_temp_cleanup, CommittedOutput, HistorySaveStatus,
-    EDIT_CLIPBOARD_UNAVAILABLE,
+    correction_failure_metric_code, edit_failure_message, edit_persistence_warning,
+    emit_correction_preview, persist_edit_completion, report_temp_cleanup, CommittedOutput,
+    HistorySaveStatus, EDIT_CLIPBOARD_UNAVAILABLE,
 };
 use crate::{
     correction,
@@ -103,7 +103,7 @@ pub(crate) async fn finish(
                 Some(settings.correction_provider.as_str()),
                 Some(edit_started.elapsed().as_millis() as i64),
                 false,
-                Some("edit_failed"),
+                Some(correction_failure_metric_code(&error)),
             );
             emit_state(app, state, AppPhase::Error, &edit_failure_message(&error));
             return Err(ai_command_error(

@@ -1,4 +1,5 @@
 mod budget;
+mod edit_guard;
 mod transport;
 use budget::OutputBudget;
 pub(crate) use transport::prewarm_connection;
@@ -308,6 +309,7 @@ pub async fn edit_selected_text(
         OutputBudget::Edit,
     )
     .await?;
+    edit_guard::accept_selected_edit(selected_text, spoken_instruction, &edited)?;
     Ok(restore_selection_whitespace(selected_text, &edited))
 }
 

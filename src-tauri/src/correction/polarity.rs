@@ -210,6 +210,11 @@ fn repaired(text: &str, start: usize, end: usize) -> bool {
     }
 }
 
+/// Negations in the text after masking non-negating phrases.
+pub(super) fn negation_count(text: &str) -> usize {
+    negation_spans(&prepared(text).1).len()
+}
+
 /// The output must keep every negation of the source and add none.
 ///
 /// With self-correction on, a negation followed by a nearby repair cue in the
