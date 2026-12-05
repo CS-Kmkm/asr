@@ -382,6 +382,50 @@ impl PipelineLifecycle {
     }
 }
 
+/// The text the most recent Dictate, Voice Translate, Speak to edit or
+/// selected-text translation delivered, or tried to deliver, into a field
+/// (the final text after correction). Paste last result re-inserts it.
+/// Memory only: never persisted, gone when the app exits, and cleared by
+/// Delete all history.
+#[derive(Default)]
+pub(crate) struct LastInsertion(Mutex<Option<String>>);
+
+impl LastInsertion {
+    pub(crate) fn record(&self, mode: PipelineMode, text: &str) {
+        // Ask answers, clarifications and queries are not insertion results.
+        if mode == PipelineMode::Ask || text.is_empty() {
+            return;
+        }
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some(text.to_owned());
+        }
+    }
+
+    /// `record` for the insertion of operation `id`. A setup test's text is
+    /// a diagnostic, never a result to paste again.
+    pub(crate) fn record_delivery(
+        &self,
+        lifecycle: &PipelineLifecycle,
+        id: u64,
+        mode: PipelineMode,
+        text: &str,
+    ) {
+        if !lifecycle.is_setup_test(id) {
+            self.record(mode, text);
+        }
+    }
+
+    pub(crate) fn get(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|last| last.clone())
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = None;
+        }
+    }
+}
+
 pub struct AppState {
     inner: RwLock<AppStateSnapshot>,
 }

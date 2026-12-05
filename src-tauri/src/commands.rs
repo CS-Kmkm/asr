@@ -2092,7 +2092,7 @@ struct SelectedTextMetricContext {
 /// there resumes in the owner, exactly as if the work had run inline, so the
 /// owner's guards still settle the phase. `None` only when the runtime is
 /// shutting down and the work never ran.
-async fn on_blocking_owner<T: Send + 'static>(
+pub(crate) async fn on_blocking_owner<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     join_blocking(tokio::task::spawn_blocking(work)).await
@@ -2239,7 +2239,16 @@ async fn run_selected_text_translation(
         return SelectedTextEnd::Failed(SelectedTextFailure::Incomplete);
     };
     let (insertion, failure_detail) = match committed {
-        Ok(Ok(outcome)) => outcome,
+        Ok(Ok(outcome)) => {
+            // What Paste last result re-inserts: delivered, or tried to be.
+            services.last_insertion.record_delivery(
+                &services.lifecycle,
+                operation_id,
+                PipelineMode::SelectedText,
+                &translated,
+            );
+            outcome
+        }
         Ok(Err(never)) => match never {},
         // Nothing was pasted or copied.
         Err(_) if services.lifecycle.is_cancelled(operation_id) => {
@@ -3028,6 +3037,11 @@ pub(crate) async fn update_settings(
         registration?;
         // Registration succeeds only after the settings were persisted.
         let revision = revision.ok_or("settings were not saved")?;
+        forget_last_insertion_if_history_off(&settings, &services.last_insertion);
+        // A held Paste last result chord may lose its key-up while routes change.
+        if let Ok(mut latch) = services.paste_last_press.lock() {
+            latch.reset();
+        }
         let inactive = shortcuts::inactive_descriptions(&settings, &desired_routes)?;
         *services
             .shortcut_routes
@@ -3378,8 +3392,31 @@ pub(crate) async fn delete_history_item(
 }
 
 #[tauri::command]
-pub(crate) async fn delete_all_history(storage: State<'_, Storage>) -> Result<u64, String> {
-    let storage = storage.inner().clone();
+pub(crate) async fn delete_all_history(
+    storage: State<'_, Storage>,
+    services: State<'_, Services>,
+) -> Result<u64, String> {
+    delete_all_history_and_last_insertion(storage.inner().clone(), &services.last_insertion).await
+}
+
+/// With History off the History-off purge deleted everything, so Paste last
+/// result must not keep the text either.
+pub(crate) fn forget_last_insertion_if_history_off(
+    settings: &Settings,
+    last_insertion: &crate::state::LastInsertion,
+) {
+    if settings.history_retention == types::HistoryRetention::Never {
+        last_insertion.clear();
+    }
+}
+
+/// Paste last result must not bring back text the user deleted, so its
+/// in-memory text goes with History.
+pub(crate) async fn delete_all_history_and_last_insertion(
+    storage: Storage,
+    last_insertion: &crate::state::LastInsertion,
+) -> Result<u64, String> {
+    last_insertion.clear();
     storage_task(move || storage.delete_all_history().map_err(command_error)).await
 }
 

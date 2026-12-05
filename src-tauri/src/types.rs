@@ -326,6 +326,12 @@ pub struct VoiceShortcuts {
     pub translate: Vec<String>,
     pub ask: Vec<String>,
     pub edit: Vec<String>,
+    /// Re-inserts the last delivered result. Opt-in: it has no default chord
+    /// (common candidates collide with apps' own paste shortcuts), and an
+    /// empty list registers nothing. Settings saved before it existed load
+    /// with it empty.
+    #[serde(default, rename = "pasteLast")]
+    pub paste_last: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -356,6 +362,7 @@ impl Default for VoiceShortcuts {
             translate: vec!["Ctrl+Shift+Y".into()],
             ask: vec!["Ctrl+Shift+A".into()],
             edit: vec!["Ctrl+Shift+E".into()],
+            paste_last: Vec::new(),
         }
     }
 }

@@ -161,6 +161,15 @@ pub(crate) async fn finish(
     })
     .await
     .map_err(|_| "edit insertion task failed".to_owned())?;
+    if matches!(committed, CommittedOutput::Ran(_)) {
+        // What Paste last result re-inserts: delivered, or tried to be.
+        services.last_insertion.record_delivery(
+            &services.lifecycle,
+            operation_id,
+            crate::state::PipelineMode::Edit,
+            &edited,
+        );
+    }
     let (insertion, failure_detail) = match committed {
         CommittedOutput::Ran(outcome) => outcome,
         // Nothing was pasted or copied.

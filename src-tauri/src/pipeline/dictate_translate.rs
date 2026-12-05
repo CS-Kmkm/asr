@@ -434,6 +434,15 @@ async fn finish_owned(
         })
         .await
         .map_err(|_| "dictation insertion task failed".to_owned())?;
+    if matches!(committed, CommittedOutput::Ran(_)) {
+        // What Paste last result re-inserts: delivered, or tried to be.
+        services.last_insertion.record_delivery(
+            &services.lifecycle,
+            operation_id,
+            mode,
+            &final_text,
+        );
+    }
     let insertion_detail = crate::smart_dictate::copy_only_detail(smart_route, insertion_detail);
     crate::evaluation::insertion_detail(operation_id, insertion_detail);
     let copy_only = matches!(

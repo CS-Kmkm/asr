@@ -3084,3 +3084,26 @@ fn a_read_waiting_for_pending_saves_is_bounded() {
         1
     );
 }
+
+#[tokio::test]
+async fn delete_all_history_forgets_the_result_paste_last_would_insert() {
+    let storage = Storage::in_memory().unwrap();
+    let last = crate::state::LastInsertion::default();
+    last.record(PipelineMode::Dictate, "deleted dictation");
+    delete_all_history_and_last_insertion(storage, &last)
+        .await
+        .unwrap();
+    assert_eq!(last.get(), None);
+}
+
+#[test]
+fn turning_history_off_forgets_the_result_paste_last_would_insert() {
+    let last = crate::state::LastInsertion::default();
+    last.record(PipelineMode::Dictate, "kept while History is on");
+    let mut settings = Settings::default();
+    forget_last_insertion_if_history_off(&settings, &last);
+    assert_eq!(last.get().as_deref(), Some("kept while History is on"));
+    settings.history_retention = types::HistoryRetention::Never;
+    forget_last_insertion_if_history_off(&settings, &last);
+    assert_eq!(last.get(), None);
+}

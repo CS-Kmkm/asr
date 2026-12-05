@@ -70,6 +70,46 @@ impl HoldLease {
     }
 }
 
+/// One action per physical press for a chord without hold semantics (Paste
+/// last result): key repeats while it is held are ignored until its release.
+/// It is separate from `HoldLease`, so it never blocks or releases a hold.
+///
+/// A lost key-up (a re-registration while held, or the secure desktop taking
+/// the keyboard) must not disable the chord: shortcut updates `reset` it, and
+/// a press after a gap longer than any key-repeat interval is a new press.
+#[derive(Default)]
+pub(crate) struct PressLatch(Option<(Shortcut, std::time::Instant)>);
+
+/// Longer than the longest Windows key-repeat delay (1 s), so a held key's
+/// repeats always arrive within it.
+const REPEAT_GAP: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+impl PressLatch {
+    /// Whether this press starts the action; false for a repeat.
+    pub(crate) fn press(&mut self, chord: Shortcut) -> bool {
+        self.press_at(chord, std::time::Instant::now())
+    }
+
+    fn press_at(&mut self, chord: Shortcut, now: std::time::Instant) -> bool {
+        let repeat = self.0.is_some_and(|(held, seen)| {
+            held == chord && now.saturating_duration_since(seen) < REPEAT_GAP
+        });
+        self.0 = Some((chord, now));
+        !repeat
+    }
+
+    pub(crate) fn release(&mut self, chord: Shortcut) {
+        if self.0.is_some_and(|(held, _)| held == chord) {
+            self.0 = None;
+        }
+    }
+
+    /// Forgets the held chord; its key-up may never arrive.
+    pub(crate) fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
 /// Short-lived capture of an already registered chord inside the main window.
 /// Chords stay registered, so the OS can deliver them to the recorder rather
 /// than starting a voice operation. A stale component cannot cancel a new lease.
@@ -203,7 +243,7 @@ pub(crate) fn update_registrations_with_cancel_chord<E: std::fmt::Display>(
 
 /// Routed actions in collision precedence order: when saved chords collide,
 /// the older action keeps the chord (Dictate, selected-text Translate, voice
-/// Translate, Speak to edit, then Ask).
+/// Translate, Speak to edit, Ask, then Paste last result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Dictate,
@@ -211,6 +251,9 @@ pub(crate) enum Action {
     Translate,
     Edit,
     Ask,
+    /// Re-inserts the last delivered result; optional, so it may have no
+    /// chord at all.
+    PasteLast,
 }
 
 impl Action {
@@ -223,6 +266,7 @@ impl Action {
             Self::Translate => "Voice Translate",
             Self::Edit => "Speak to edit",
             Self::Ask => "Ask Anything",
+            Self::PasteLast => "Paste last result",
         }
     }
 }
@@ -285,8 +329,16 @@ impl Routes {
             (Action::Translate, settings.shortcuts.translate.as_slice()),
             (Action::Edit, settings.shortcuts.edit.as_slice()),
             (Action::Ask, settings.shortcuts.ask.as_slice()),
+            (Action::PasteLast, settings.shortcuts.paste_last.as_slice()),
         ] {
-            if !(1..=4).contains(&values.len()) {
+            if action == Action::PasteLast {
+                if values.len() > 4 {
+                    return Err(format!(
+                        "at most four shortcuts are allowed: {}",
+                        action.label()
+                    ));
+                }
+            } else if !(1..=4).contains(&values.len()) {
                 return Err(format!(
                     "each voice mode requires one to four shortcuts: {}",
                     action.label()
@@ -907,6 +959,9 @@ mod tests {
             (Action::Edit, Action::Ask),
             (Action::Translate, Action::Ask),
             (Action::Dictate, Action::Ask),
+            (Action::Dictate, Action::PasteLast),
+            (Action::SelectedText, Action::PasteLast),
+            (Action::Ask, Action::PasteLast),
         ] {
             let mut settings = Settings::default();
             let chord = "Ctrl+Alt+K".to_string();
@@ -917,6 +972,7 @@ mod tests {
                     Action::Edit => settings.shortcuts.edit[0] = chord.clone(),
                     Action::Ask => settings.shortcuts.ask[0] = chord.clone(),
                     Action::SelectedText => settings.translation_hotkey = chord.clone(),
+                    Action::PasteLast => settings.shortcuts.paste_last = vec![chord.clone()],
                 }
             }
             let (routes, shadowed) = Routes::parse_saved_with_shadowed(&settings).unwrap();
@@ -982,6 +1038,124 @@ mod tests {
             Routes::parse(&settings).err().unwrap(),
             "each voice mode requires one to four shortcuts: Ask Anything"
         );
+    }
+
+    #[test]
+    fn paste_last_is_optional_routed_and_unique_across_actions() {
+        // No chord: nothing is routed or registered for it.
+        let defaults = Routes::parse(&Settings::default()).unwrap();
+        assert!(defaults
+            .0
+            .iter()
+            .all(|route| route.action != Action::PasteLast));
+        let mut settings = Settings::default();
+        settings.shortcuts.paste_last = vec!["Ctrl+Alt+P".into(), "Ctrl+Alt+O".into()];
+        let routes = Routes::parse(&settings).unwrap();
+        for chord in ["Ctrl+Alt+P", "Ctrl+Alt+O"] {
+            let route = routes.find(parse_shortcut(chord).unwrap()).unwrap();
+            assert_eq!(route.action, Action::PasteLast);
+            assert_eq!(route.describe(), format!("Paste last result ({chord})"));
+        }
+        // Setting and clearing it registers and unregisters only its chords.
+        let registered = RefCell::new(Vec::new());
+        let removed = RefCell::new(Vec::new());
+        update_registrations(
+            &defaults,
+            &routes,
+            |chord| {
+                registered.borrow_mut().push(chord);
+                Ok::<_, &str>(())
+            },
+            |chord| {
+                removed.borrow_mut().push(chord);
+                Ok::<_, &str>(())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(registered.borrow().len(), 2);
+        assert!(removed.borrow().is_empty());
+        let desired = desired_routes_for_update(&settings, &Settings::default(), &routes).unwrap();
+        update_registrations(
+            &routes,
+            &desired,
+            |_| Ok::<_, &str>(()),
+            |chord| {
+                removed.borrow_mut().push(chord);
+                Ok::<_, &str>(())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(*removed.borrow(), *registered.borrow());
+
+        // Duplicates within it or with another action are rejected.
+        settings.shortcuts.paste_last = vec!["Ctrl+Alt+P".into(), "Ctrl+Alt+P".into()];
+        assert!(Routes::parse(&settings).is_err());
+        settings.shortcuts.paste_last = vec![settings.shortcuts.edit[0].clone()];
+        let error = Routes::parse(&settings).err().unwrap();
+        assert!(error.contains("Speak to edit (Ctrl+Shift+E)"), "{error}");
+        assert!(
+            error.contains("Paste last result (Ctrl+Shift+E)"),
+            "{error}"
+        );
+        let previous = Settings::default();
+        let active = Routes::parse(&previous).unwrap();
+        assert!(desired_routes_for_update(&previous, &settings, &active).is_err());
+        settings.shortcuts.paste_last = vec![settings.translation_hotkey.clone()];
+        assert!(Routes::parse(&settings).is_err());
+
+        // Empty entries and more than four chords are rejected.
+        settings.shortcuts.paste_last = vec![" ".into()];
+        assert_eq!(
+            Routes::parse(&settings).err().unwrap(),
+            "shortcut cannot be empty: Paste last result"
+        );
+        settings.shortcuts.paste_last = (1..=5).map(|key| format!("Ctrl+Alt+{key}")).collect();
+        assert_eq!(
+            Routes::parse(&settings).err().unwrap(),
+            "at most four shortcuts are allowed: Paste last result"
+        );
+    }
+
+    #[test]
+    fn a_paste_last_press_fires_once_per_physical_press() {
+        let chord = parse_shortcut("Ctrl+Alt+P").unwrap();
+        let other = parse_shortcut("Ctrl+Alt+O").unwrap();
+        let mut latch = PressLatch::default();
+        assert!(latch.press(chord));
+        // Key repeats while held, and another chord's release, change nothing.
+        assert!(!latch.press(chord));
+        latch.release(other);
+        assert!(!latch.press(chord));
+        latch.release(chord);
+        assert!(latch.press(chord));
+        // It never touches a hold-to-talk lease.
+        let mut hold = HoldLease::default();
+        let held = hold.begin(cancel_chord()).unwrap();
+        latch.release(chord);
+        assert!(latch.press(chord));
+        assert!(hold.is_current(held));
+    }
+
+    #[test]
+    fn a_lost_paste_last_key_up_never_disables_the_chord() {
+        let chord = parse_shortcut("Ctrl+Alt+P").unwrap();
+        // A shortcut update forgets the held chord.
+        let mut latch = PressLatch::default();
+        assert!(latch.press(chord));
+        latch.reset();
+        assert!(latch.press(chord));
+        // Repeats keep arriving within the gap; a press after it is new.
+        let start = std::time::Instant::now();
+        let mut latch = PressLatch::default();
+        assert!(latch.press_at(chord, start));
+        let mut at = start;
+        for _ in 0..10 {
+            at += std::time::Duration::from_millis(500);
+            assert!(!latch.press_at(chord, at));
+        }
+        assert!(latch.press_at(chord, at + REPEAT_GAP));
     }
 
     #[test]

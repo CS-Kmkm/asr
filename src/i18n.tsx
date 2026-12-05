@@ -435,6 +435,9 @@ const en = {
   "Voice Translate shortcuts": "Voice Translate shortcuts", "Ask Anything shortcuts": "Ask Anything shortcuts",
   "Speak to edit shortcuts": "Speak to edit shortcuts",
   "Add one to four keyboard shortcuts for each voice mode. A shortcut must be unique across all actions.": "Add one to four keyboard shortcuts for each voice mode. A shortcut must be unique across all actions.",
+  "Inserts the latest result into the focused field again. Off until you add a shortcut.": "Inserts the latest result into the focused field again. Off until you add a shortcut.",
+  "Pastes the text that the most recent Dictation, Voice Translate, Speak to edit or selected-text translation inserted, or tried to insert, into the field focused now. Ask results are not included. It records no audio, sends nothing to an AI provider and does not change History; only a usage count without any text is kept. The text is kept only in memory until the app closes or History is deleted. It works only while no other operation is running. Add up to four shortcuts; remove them all to turn it off.": "Pastes the text that the most recent Dictation, Voice Translate, Speak to edit or selected-text translation inserted, or tried to insert, into the field focused now. Ask results are not included. It records no audio, sends nothing to an AI provider and does not change History; only a usage count without any text is kept. The text is kept only in memory until the app closes or History is deleted. It works only while no other operation is running. Add up to four shortcuts; remove them all to turn it off.",
+  "No shortcut": "No shortcut",
   "Enter a shortcut chord such as Ctrl+Shift+Space.": "Enter a shortcut chord such as Ctrl+Shift+Space.",
   "Remove shortcut": "Remove shortcut", "Add shortcut": "Add shortcut", "Save shortcuts": "Save shortcuts",
   "Each voice mode needs one to four non-empty shortcuts.": "Each voice mode needs one to four non-empty shortcuts.",
@@ -1013,6 +1016,9 @@ const ja: Record<keyof typeof en, string> = {
   "Voice Translate shortcuts": "音声翻訳のショートカット", "Ask Anything shortcuts": "質問のショートカット",
   "Speak to edit shortcuts": "音声編集のショートカット",
   "Add one to four keyboard shortcuts for each voice mode. A shortcut must be unique across all actions.": "各音声モードに1～4個のショートカットを設定できます。すべての操作で重複しないようにしてください。",
+  "Inserts the latest result into the focused field again. Off until you add a shortcut.": "直前の結果を、いまフォーカスしている入力欄にもう一度挿入します。ショートカットを追加するまでオフです。",
+  "Pastes the text that the most recent Dictation, Voice Translate, Speak to edit or selected-text translation inserted, or tried to insert, into the field focused now. Ask results are not included. It records no audio, sends nothing to an AI provider and does not change History; only a usage count without any text is kept. The text is kept only in memory until the app closes or History is deleted. It works only while no other operation is running. Add up to four shortcuts; remove them all to turn it off.": "直前の音声入力・音声翻訳・音声編集・選択テキスト翻訳が挿入した（または挿入しようとした）テキストを、いまフォーカスしている入力欄に貼り付けます。Askの結果は対象外です。録音やAIプロバイダーへの送信は行わず、履歴も変更しません。記録するのはテキストを含まない利用回数だけです。テキストはアプリを終了するか履歴を削除するまでメモリー上にだけ保持されます。他の処理を実行していないときだけ動作します。ショートカットは4個まで追加でき、すべて削除するとオフになります。",
+  "No shortcut": "未設定",
   "Enter a shortcut chord such as Ctrl+Shift+Space.": "Ctrl+Shift+Space のようなキーの組み合わせを入力します。",
   "Remove shortcut": "ショートカットを削除", "Add shortcut": "ショートカットを追加", "Save shortcuts": "ショートカットを保存",
   "Each voice mode needs one to four non-empty shortcuts.": "各音声モードに1～4個の空でないショートカットが必要です。",
@@ -1325,6 +1331,7 @@ const appMessageKeys: ReadonlySet<MessageKey> = new Set(
       "shortcut cannot be empty",
       "shortcuts must be unique across all actions",
       "each voice mode requires one to four shortcuts",
+      "at most four shortcuts are allowed",
       "hotkey is invalid",
       "Microphone test failed.",
       "Microphone test could not start.",
@@ -1418,13 +1425,14 @@ export function translateAppMessage(language: UiLanguage, message: string | null
     .replaceAll("Selected-text translation", translate(language, "Selected-text translation"))
     .replaceAll("Voice Translate", translate(language, "Voice Translate"))
     .replaceAll("Ask Anything", translate(language, "Ask Anything"))
-    .replaceAll("Speak to edit", translate(language, "Speak to edit"));
+    .replaceAll("Speak to edit", translate(language, "Speak to edit"))
+    .replaceAll("Paste last result", translate(language, "Paste last result"));
 
   for (const prefix of ["Microphone test failed. ", "Microphone test could not start. ", "Microphone test could not stop. "] as const) {
     if (message.startsWith(prefix)) return `${translate(language, prefix.slice(0, -1) as MessageKey)}${message.slice(prefix.length) ? ` ${message.slice(prefix.length)}` : ""}`;
   }
 
-  const shortcutValidation = /^(shortcut cannot be empty|shortcuts must be unique across all actions|each voice mode requires one to four shortcuts|hotkey is invalid):?\s*(.*)$/s.exec(message);
+  const shortcutValidation = /^(shortcut cannot be empty|shortcuts must be unique across all actions|each voice mode requires one to four shortcuts|at most four shortcuts are allowed|hotkey is invalid):?\s*(.*)$/s.exec(message);
   if (shortcutValidation) {
     const [, prefix, details] = shortcutValidation;
     return `${translate(language, prefix as MessageKey)}${details ? `: ${localizeActions(details)}` : ""}`;

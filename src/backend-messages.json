@@ -837,6 +837,26 @@
     "code": "selected_text_translation",
     "ja": "選択テキスト翻訳"
   },
+  "Paste last result": {
+    "code": "paste_last_result",
+    "ja": "直前の結果を貼り付け"
+  },
+  "at most four shortcuts are allowed": {
+    "code": "at_most_four_shortcuts_are_allowed",
+    "ja": "ショートカットは4個までです。"
+  },
+  "Another operation is running. Try again when it finishes.": {
+    "code": "paste_last_busy",
+    "ja": "別の処理を実行中です。終了してからもう一度お試しください。"
+  },
+  "No result to paste yet.": {
+    "code": "paste_last_empty",
+    "ja": "貼り付ける結果がまだありません。"
+  },
+  "Paste last result cancelled.": {
+    "code": "paste_last_cancelled",
+    "ja": "直前の結果の貼り付けをキャンセルしました。"
+  },
   "Insertion failed; the result is available in this app.": {
     "code": "insertion_failed_the_result_is_available_in_this_app",
     "ja": "挿入できませんでした。結果はこのアプリで確認できます。"
