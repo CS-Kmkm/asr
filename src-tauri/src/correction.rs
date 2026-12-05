@@ -683,6 +683,13 @@ fn local_request(
         "max_tokens": budget.minimum().map(|minimum| local_ask_output_tokens(settings, transcript, minimum)).unwrap_or(settings.local_correction_max_tokens),
         "stream": true
     });
+    if matches!(budget, OutputBudget::Transcript | OutputBudget::Edit) {
+        // Correction, translation and selected-text edits rewrite given text.
+        // Greedy decoding makes the same transcript give the same candidate;
+        // llama.cpp otherwise samples at its 0.8 default. Ask keeps the
+        // server's sampling because its free-form answers were not measured.
+        request["temperature"] = json!(0);
+    }
     if matches!(budget, OutputBudget::AskPlan) {
         request["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "ask_plan", "strict": true, "schema": crate::ask::planning_schema()}});
     }
@@ -2208,8 +2215,15 @@ mod tests {
         assert_eq!(local["messages"][1]["role"], "user");
         assert_eq!(local["messages"][1]["content"], "raw text");
         assert_eq!(local["max_tokens"], 4096);
+        assert_eq!(local["temperature"], 0);
         assert_eq!(local["stream"], true);
         assert!(local.get("authorization").is_none());
+        let edit = local_request(&settings, "raw text", "edit it", OutputBudget::Edit);
+        assert_eq!(edit["temperature"], 0);
+        for budget in [OutputBudget::AskPlan, OutputBudget::AskText] {
+            let ask = local_request(&settings, "raw text", "ask it", budget);
+            assert!(ask.get("temperature").is_none());
+        }
     }
 
     #[test]
