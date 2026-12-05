@@ -415,8 +415,11 @@ pub(super) fn question_preserved(source: &str, output: &str, edits: FactEdits) -
 /// 設定してください -> 設定されています and 聞いておいて -> 聞きましょう.
 ///
 /// With self-correction on, a request followed later by a repair cue or
-/// やっぱり (送って。あ、やっぱり送らなくていいです) may be withdrawn.
+/// やっぱり (送信して。あ、やっぱり送信しなくていいです) may be withdrawn.
+/// A prohibition inside a sentence must also stay one (see
+/// [`prohibitions_kept`]).
 pub(super) fn request_preserved(source: &str, output: &str, edits: FactEdits) -> bool {
+    let (source_text, output_text) = (source, output);
     let output = sentences(output);
     let source = sentences(source);
     let kept = |sentence: &Sentence| sentence.asks || sentence.question;
@@ -451,12 +454,59 @@ pub(super) fn request_preserved(source: &str, output: &str, edits: FactEdits) ->
                 .filter(|(score, _)| *score > 0.0)
                 .max_by(|left, right| left.0.total_cmp(&right.0))
                 .is_some_and(|(_, kept)| kept)
-    })
+    }) && prohibitions_kept(source_text, output_text)
+}
+
+/// A prohibition inside a sentence (本番に送らないで、あした確認して) must not
+/// become a reason (送らないので): the negation count is unchanged, so only
+/// this exact swap is checked. Other rewrites of ないで (送らずに) pass, and
+/// ないです / ないでしょう / ないんです are not prohibitions or reasons.
+fn prohibitions_kept(source: &str, output: &str) -> bool {
+    // Occurrences of `marker` not followed by す or し.
+    let count = |text: &str, marker: &str| {
+        let text = text.nfkc().collect::<String>();
+        text.match_indices(marker)
+            .filter(|(at, _)| !text[at + marker.len()..].starts_with(['す', 'し']))
+            .count()
+    };
+    let reasons = |text: &str| count(text, "ないので") + count(text, "ないんで");
+    !(reasons(output) > reasons(source) && count(output, "ないで") < count(source, "ないで"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prohibition_must_not_become_a_reason() {
+        let source = "本番に送らないであした、いやあさって確認して。";
+        assert!(!prohibitions_kept(
+            source,
+            "本番に送らないのであした、いやあさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            source,
+            "本番に送らないで、あさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            source,
+            "本番に送らずに、あさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            "時間がないので後で確認します。",
+            "時間がないので、後で確認します。"
+        ));
+        for (source, output) in [
+            (
+                "時間がないですので、後で確認します。",
+                "時間がないので、後で確認します。",
+            ),
+            ("よくわからないです。", "よくわからないんです。"),
+            ("しないでしょう!", "しないので。"),
+        ] {
+            assert!(prohibitions_kept(source, output), "{source}");
+        }
+    }
 
     const ALL: FactEdits = FactEdits {
         corrections: true,
