@@ -458,19 +458,30 @@ pub(super) fn request_preserved(source: &str, output: &str, edits: FactEdits) ->
 }
 
 /// A prohibition inside a sentence (本番に送らないで、あした確認して) must not
-/// become a reason (送らないので): the negation count is unchanged, so only
-/// this exact swap is checked. Other rewrites of ないで (送らずに) pass, and
-/// ないです / ないでしょう / ないんです are not prohibitions or reasons.
+/// become a reason (送らないので / ないんで / ないから / ないため): the negation
+/// count is unchanged, so only this exact swap is checked. Other rewrites of
+/// ないで (送らずに) and of one reason into another (ないから -> ないため)
+/// pass, and ないです / ないでしょう / ないんです are not prohibitions or
+/// reasons.
 fn prohibitions_kept(source: &str, output: &str) -> bool {
-    // Occurrences of `marker` not followed by す or し.
+    let source = source.nfkc().collect::<String>();
+    let output = output.nfkc().collect::<String>();
+    // Occurrences of `marker`; one ending in で must not run on into です or
+    // でしょう.
     let count = |text: &str, marker: &str| {
-        let text = text.nfkc().collect::<String>();
         text.match_indices(marker)
-            .filter(|(at, _)| !text[at + marker.len()..].starts_with(['す', 'し']))
+            .filter(|(at, _)| {
+                !marker.ends_with('で') || !text[at + marker.len()..].starts_with(['す', 'し'])
+            })
             .count()
     };
-    let reasons = |text: &str| count(text, "ないので") + count(text, "ないんで");
-    !(reasons(output) > reasons(source) && count(output, "ないで") < count(source, "ないで"))
+    let reasons = |text: &str| {
+        ["ないので", "ないんで", "ないから", "ないため"]
+            .iter()
+            .map(|reason| count(text, reason))
+            .sum::<usize>()
+    };
+    !(reasons(&output) > reasons(&source) && count(&output, "ないで") < count(&source, "ないで"))
 }
 
 #[cfg(test)]
@@ -505,6 +516,125 @@ mod tests {
             ("しないでしょう!", "しないので。"),
         ] {
             assert!(prohibitions_kept(source, output), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_prohibition_must_not_become_a_kara_or_tame_reason() {
+        let source = "本番に送らないで、あした確認して";
+        for output in [
+            "本番に送らないから、あした確認して",
+            "本番に送らないため、あした確認して",
+        ] {
+            assert!(!prohibitions_kept(source, output), "{output}");
+            assert!(!request_preserved(source, output, ALL), "{output}");
+        }
+        for (source, output) in [
+            (
+                "時間がないから、後で確認します。",
+                "時間がないため、後で確認します。",
+            ),
+            (
+                "わからないから聞いてみます。",
+                "わからないため、聞いてみます。",
+            ),
+            (
+                "時間がないため、後で確認します。",
+                "時間がないので、後で確認します。",
+            ),
+            ("送らないで、確認だけして", "送らずに、確認だけして"),
+        ] {
+            assert!(prohibitions_kept(source, output), "{source} => {output}");
+        }
+        // Only a marker ending in で can run on into です or でしょう; から and
+        // ため are counted before す or し too.
+        assert!(!prohibitions_kept(
+            "本番に送らないで、すぐ確認して",
+            "本番に送らないからすぐ確認して"
+        ));
+        assert!(prohibitions_kept(
+            "忘れないで、時間がないからすぐ送って",
+            "忘れずに、時間がないから、すぐ送ってください。"
+        ));
+    }
+
+    /// Everyday Japanese and JA/EN rewrites outside the evaluation set that
+    /// the polarity guards must accept with every switch combination.
+    #[test]
+    fn out_of_set_rewrites_keep_polarity() {
+        for (source, output) in [
+            (
+                "本番に送らないで、あした確認して。",
+                "本番に送らないで、明日確認してください。",
+            ),
+            ("まだ消さないでね", "まだ消さないでください。"),
+            (
+                "送らないで、確認だけして",
+                "送らないで、確認だけしてください。",
+            ),
+            (
+                "時間がないから、後で確認します。",
+                "時間がないため、後で確認します。",
+            ),
+            (
+                "わからないから聞いてみます。",
+                "わからないため、聞いてみます。",
+            ),
+            ("よくわからないです。", "よくわかりません。"),
+            (
+                "今日は行けないかもしれないです",
+                "今日は行けないかもしれません。",
+            ),
+            (
+                "PRはまだマージしないで",
+                "PR はまだマージしないでください。",
+            ),
+            (
+                "deploy しないで、test だけ回して",
+                "deploy せずに、test だけ回してください。",
+            ),
+            ("これ、使わないでください。", "これは使わないでください。"),
+            (
+                "会議には出ないので、議事録を送ってください",
+                "会議には出ないので、議事録を送ってください。",
+            ),
+            (
+                "忘れないでメモしておいて",
+                "忘れないでメモしておいてください。",
+            ),
+            ("slackで連絡ください", "Slack で連絡ください。"),
+            ("確認できますか", "確認できますか？"),
+            (
+                "えっと、GitHubのissue見てもらえますか",
+                "GitHub の issue を見てもらえますか？",
+            ),
+            (
+                "ビルドが通らないのでCIを見てほしい",
+                "ビルドが通らないので、CI を見てほしいです。",
+            ),
+            (
+                "this isn't ready yet, don't merge it",
+                "This isn't ready yet. Don't merge it.",
+            ),
+            (
+                "あの、締め切りって金曜で合ってますか",
+                "締め切りは金曜日で合っていますか？",
+            ),
+        ] {
+            for edits in [ALL, NONE] {
+                assert!(
+                    negation_preserved(source, output, edits),
+                    "negation: {source} => {output}"
+                );
+                assert!(
+                    question_preserved(source, output, edits),
+                    "question: {source} => {output}"
+                );
+                assert!(
+                    request_preserved(source, output, edits),
+                    "request: {source} => {output}"
+                );
+            }
         }
     }
 
