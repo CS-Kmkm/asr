@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { DictionaryPage } from "../pages/DictionaryPage";
 import { HistoryPage } from "../pages/HistoryPage";
+import { LearnedStyleList } from "../components/StyleLearning";
 import { defaultSettings } from "../api";
 import { I18nProvider } from "../i18n";
 import type { DictionaryCandidate, HistoryItem, Settings } from "../types";
@@ -62,12 +63,54 @@ const item: HistoryItem = {
   durationMs: null, latencyMs: null, createdAt: "2026-11-11T00:00:00Z", hasAudio: false, retryOfId: null, insertionResult: null, insertionDetail: null, expiresAt: null,
 } as HistoryItem;
 
-function history(settings: Partial<Settings>, onTeach = vi.fn(async () => true)) {
-  render(<I18nProvider language="en"><HistoryPage settings={{ ...defaultSettings, ...settings }} settingsLoaded history={[item]} filter="all"
-    onSave={vi.fn()} onFilter={vi.fn()} onCopyItem={vi.fn()} onRetry={vi.fn()} onDelete={vi.fn()} onDeleteAll={vi.fn()}
-    onLoadAudio={vi.fn()} onAudioError={vi.fn()} retryActive={false} onCancelRetry={vi.fn()} onTeach={onTeach} /></I18nProvider>);
+function history(settings: Partial<Settings>, onTeach = vi.fn(async () => true), { language = "en", entry = item, onCopyItem = vi.fn(), onLoadAudio = vi.fn() }: {
+  language?: "en" | "ja"; entry?: HistoryItem; onCopyItem?: (text: string) => void; onLoadAudio?: Parameters<typeof HistoryPage>[0]["onLoadAudio"];
+} = {}) {
+  render(<I18nProvider language={language}><HistoryPage settings={{ ...defaultSettings, ...settings }} settingsLoaded history={[entry]} filter="all"
+    onSave={vi.fn()} onFilter={vi.fn()} onCopyItem={onCopyItem} onRetry={vi.fn()} onDelete={vi.fn()} onDeleteAll={vi.fn()}
+    onLoadAudio={onLoadAudio} onAudioError={vi.fn()} retryActive={false} onCancelRetry={vi.fn()} onTeach={onTeach} /></I18nProvider>);
   return onTeach;
 }
+
+test("History text copies with Space as well as Enter", () => {
+  const onCopyItem = vi.fn();
+  history({}, undefined, { onCopyItem });
+  const text = screen.getByRole("button", { name: item.processedText! });
+  expect(fireEvent.keyDown(text, { key: " " })).toBe(false);
+  expect(onCopyItem).toHaveBeenLastCalledWith(item.processedText);
+  fireEvent.keyDown(text, { key: "Enter" });
+  expect(onCopyItem).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(text, { key: "a" });
+  expect(onCopyItem).toHaveBeenCalledTimes(2);
+});
+
+test("History names the app category and translation target in Japanese, keeping unknown codes", () => {
+  history({}, undefined, { language: "ja", entry: { ...item, mode: "translate", targetLanguage: "en", appCategory: "development" } });
+  expect(screen.getByText("アプリカテゴリ: 開発", { exact: false })).toBeTruthy();
+  expect(document.querySelector(".history-mode")!.textContent).toContain(" · 英語");
+  cleanup();
+  history({}, undefined, { language: "ja", entry: { ...item, mode: "translate", targetLanguage: "xx", appCategory: "toString" } });
+  expect(document.querySelector(".history-mode")!.textContent).toContain(" · xx");
+  expect(screen.getByText("toString", { exact: false })).toBeTruthy();
+});
+
+test("the History audio player has an accessible name", async () => {
+  const { createObjectURL, revokeObjectURL } = URL;
+  Object.assign(URL, { createObjectURL: vi.fn(() => "blob:recording"), revokeObjectURL: vi.fn() });
+  try {
+    history({}, undefined, { language: "ja", entry: { ...item, hasAudio: true }, onLoadAudio: vi.fn(async () => ({ bytes: new ArrayBuffer(1), mimeType: "audio/wav", filename: "take.wav" })) });
+    fireEvent.click(screen.getByRole("button", { name: /^再生/ }));
+    await waitFor(() => expect(document.querySelector("audio.history-player")?.getAttribute("aria-label")).toBe("録音の再生"));
+  } finally {
+    cleanup();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+  }
+});
+
+test("confirmed style preferences name their modes in Japanese", () => {
+  render(<I18nProvider language="ja"><LearnedStyleList settings={{ ...defaultSettings, personalizationEnabled: true, learnedStyleRules: [{ preference: "formal", scope: "global", modes: ["dictate", "ask"] }] }} /></I18nProvider>);
+  expect(screen.getByText("語尾は「です・ます」調を優先 · global · 音声入力, 質問")).toBeTruthy();
+});
 
 test("teaching a spelling is offered only with learning and History on", () => {
   history({ personalizationLearning: false });
