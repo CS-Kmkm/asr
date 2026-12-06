@@ -356,8 +356,6 @@ PR #126（B3 日本語文章品質）と PR #127（B4 画面横断のアクセ�
 ## 状態と次の手順（2026-12-06 時点）
 
 - 統合済み：[#124](https://github.com/CS-Kmkm/asr/pull/124)（ドラフト #116〜#123 と選択文編集の意味保持ガード）、[#125](https://github.com/CS-Kmkm/asr/pull/125)（直前の結果の貼り付け、Smart の振り分け表示）、[#126](https://github.com/CS-Kmkm/asr/pull/126)（B3 日本語文章品質）、[#127](https://github.com/CS-Kmkm/asr/pull/127)（B4 画面横断仕上げ）。`main` は `59f5199`。
-- ユーザー判断で Phase 3 対象外とした項目：初回起動コールド計測（B1）、ホスト 3 モニターのマルチ DPI 配置実測、物理 USB マイクのホットプラグ試験。
-- 残件：
-  - 人手評価：`.ai/evaluation/phase3-ja-quality-415684dc5fc1/readability-blind.csv`（72 行）の読みやすさ採点。
-  - 後続（必要に応じて別 Issue 扱い）：別プロセス受信欄での Speak to Edit 正常置換の VM 実測、実音声での復旧成功率。
+- ユーザー判断で Phase 3 対象外とした項目：初回起動コールド計測（B1）、ホスト 3 モニターのマルチ DPI 配置実測、物理 USB マイクのホットプラグ試験、読みやすさの人手評価（`readability-blind.csv` 採点）。
+- 残件（必要に応じて別 Issue 扱い）：別プロセス受信欄での Speak to Edit 正常置換の VM 実測、実音声での復旧成功率。
 - 未決定：Codex の監査経路（`gpt-6.1-sol` が現アカウントで拒否される）の扱いはユーザー判断待ち。それまでの独立監査はクロスモデルまたは独立サブエージェントで代替する。
