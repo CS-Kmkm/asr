@@ -128,10 +128,12 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
 }
 .recording-wave i {
   width: 2px;
-  height: 3px;
+  height: 17px;
   border-radius: 2px;
   background: var(--accent);
-  transition: height 80ms linear, opacity 80ms linear;
+  transform-origin: center;
+  will-change: transform, opacity;
+  transition: transform 80ms linear, opacity 80ms linear;
 }
 .translation-target-button {
   border: 1px solid var(--accent-border);

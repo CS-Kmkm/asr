@@ -2,25 +2,46 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import type { UiLanguage } from "./types";
 import backendMessages from "./backend-messages.json";
 
-const backendCatalogue: Record<string, { en: string; ja: string }> = Object.fromEntries(
-  Object.entries(backendMessages).map(([en, entry]) => [entry.code, { en, ja: entry.ja }]),
-);
-for (const [code, entry] of Object.entries(backendCatalogue)) {
-  if (!code.startsWith("ai_") || code.includes("__")) continue;
-  for (const [endingCode, ending] of Object.entries(backendCatalogue)) {
-    if (!endingCode.startsWith("outcome_")) continue;
-    backendCatalogue[`${code}__${endingCode.slice("outcome_".length)}`] = { en: `${entry.en} ${ending.en}`, ja: `${entry.ja} ${ending.ja}` };
+type BackendEntry = { en: string; ja: string };
+type BackendTemplate = { code: string; entry: BackendEntry; names: string[]; pattern: RegExp };
+type BackendLookup = {
+  catalogue: Record<string, BackendEntry>;
+  byEnglish: Map<string, BackendEntry>;
+  templates: BackendTemplate[];
+  templatesByCode: Map<string, BackendTemplate>;
+};
+
+let cachedBackendLookup: BackendLookup | null = null;
+
+function getBackendLookup(): BackendLookup {
+  if (cachedBackendLookup !== null) return cachedBackendLookup;
+  const catalogue: Record<string, BackendEntry> = Object.fromEntries(
+    Object.entries(backendMessages).map(([en, entry]) => [entry.code, { en, ja: entry.ja }]),
+  );
+  for (const [code, entry] of Object.entries(catalogue)) {
+    if (!code.startsWith("ai_") || code.includes("__")) continue;
+    for (const [endingCode, ending] of Object.entries(catalogue)) {
+      if (!endingCode.startsWith("outcome_")) continue;
+      catalogue[`${code}__${endingCode.slice("outcome_".length)}`] = { en: `${entry.en} ${ending.en}`, ja: `${entry.ja} ${ending.ja}` };
+    }
   }
+  const byEnglish = new Map(Object.values(catalogue).map((entry) => [entry.en, entry]));
+  const templates: BackendTemplate[] = [];
+  const templatesByCode = new Map<string, BackendTemplate>();
+  for (const [code, entry] of Object.entries(catalogue)) {
+    if (!entry.en.includes("{")) continue;
+    const names: string[] = [];
+    const pattern = entry.en.split(/(\{[^{}]*\})/g).map((part) => {
+      if (part.startsWith("{") && part.endsWith("}")) { names.push(part.slice(1, -1) || String(names.length)); return "([\\s\\S]*?)"; }
+      return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }).join("");
+    const template: BackendTemplate = { code, entry, names, pattern: new RegExp(`^${pattern}$`) };
+    templates.push(template);
+    templatesByCode.set(code, template);
+  }
+  cachedBackendLookup = { catalogue, byEnglish, templates, templatesByCode };
+  return cachedBackendLookup;
 }
-const backendByEnglish = new Map(Object.values(backendCatalogue).map((entry) => [entry.en, entry]));
-const backendTemplates = Object.entries(backendCatalogue).filter(([, entry]) => entry.en.includes("{")).map(([code, entry]) => {
-  const names: string[] = [];
-  const pattern = entry.en.split(/(\{[^{}]*\})/g).map((part) => {
-    if (part.startsWith("{") && part.endsWith("}")) { names.push(part.slice(1, -1) || String(names.length)); return "([\\s\\S]*?)"; }
-    return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }).join("");
-  return { code, entry, names, pattern: new RegExp(`^${pattern}$`) };
-});
 
 const en = {
   "Buffered streaming (Qwen service)": "Buffered streaming (Qwen service)",
@@ -1410,21 +1431,29 @@ export function isAppMessage(message: string): boolean {
 
 export function translateAppMessage(language: UiLanguage, message: string | null, code?: string | null, outcome?: string): string | null {
   if (message === null) return null;
-  const template = backendTemplates.find((template) => template.code === code)
-    ?? backendTemplates.find((template) => template.pattern.test(message));
-  const entry = (code ? backendCatalogue[code] : null) ?? backendByEnglish.get(message) ?? template?.entry;
+  const { catalogue, byEnglish, templates, templatesByCode } = getBackendLookup();
+  let template = code ? templatesByCode.get(code) : undefined;
+  let entry = (code ? catalogue[code] : undefined) ?? byEnglish.get(message);
+  if (!entry) {
+    template = template ?? templates.find((item) => item.pattern.test(message));
+    entry = template?.entry;
+  } else if (!template && entry.en.includes("{")) {
+    template = templates.find((item) => item.entry === entry);
+  }
   if (entry) {
     let result = entry[language];
-    const captures = template?.pattern.exec(message);
-    if (entry.en.includes("{") && !captures) return message;
-    if (captures && template?.entry === entry) {
-      let index = 0;
-      result = result.replace(/\{([^{}]*)\}/g, (_placeholder, name: string) => {
-        const key = name || String(index++);
-        return captures[template.names.indexOf(key) + 1] ?? _placeholder;
-      });
+    if (entry.en.includes("{")) {
+      const captures = template?.pattern.exec(message);
+      if (!captures) return message;
+      if (template && template.entry === entry) {
+        let index = 0;
+        result = result.replace(/\{([^{}]*)\}/g, (_placeholder, name: string) => {
+          const key = name || String(index++);
+          return captures[template.names.indexOf(key) + 1] ?? _placeholder;
+        });
+      }
     }
-    const ending = outcome && !code?.includes("__") ? backendCatalogue[`outcome_${outcome}`]?.[language] : null;
+    const ending = outcome && !code?.includes("__") ? catalogue[`outcome_${outcome}`]?.[language] : null;
     return ending ? `${result} ${ending}` : result;
   }
   const key = message as MessageKey;

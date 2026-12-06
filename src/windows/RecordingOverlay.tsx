@@ -1,10 +1,68 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { cancelRecording, copyFailedInsertion, cycleVoiceTranslationTarget } from "../api";
 import { insertionDetailLabels, insertionOutcomeNotices, isAppMessage, translateAppMessage, useI18n, type MessageKey } from "../i18n";
 import type { AppState, AudioLevel, LiveSubtitle } from "../types";
 
 const OVERLAY_WAVE_BAR_COUNT = 9;
+const OVERLAY_WAVE_MIN_PX = 3;
+const OVERLAY_WAVE_MAX_PX = 17;
+const OVERLAY_WAVE_MIN_SCALE = OVERLAY_WAVE_MIN_PX / OVERLAY_WAVE_MAX_PX;
+
+type WaveformHandle = {
+  push: (level: number) => void;
+  reset: () => void;
+};
+
+const RecordingWaveform = memo(forwardRef<WaveformHandle>(function RecordingWaveform(_props, ref) {
+  const barRefs = useRef<Array<HTMLElement | null>>([]);
+  const levelsRef = useRef<number[]>(Array(OVERLAY_WAVE_BAR_COUNT).fill(0));
+
+  const applyLevels = (levels: number[]) => {
+    for (let i = 0; i < OVERLAY_WAVE_BAR_COUNT; i += 1) {
+      const el = barRefs.current[i];
+      if (!el) continue;
+      const amplitude = levels[i] ?? 0;
+      const scale = (OVERLAY_WAVE_MIN_PX + amplitude * (OVERLAY_WAVE_MAX_PX - OVERLAY_WAVE_MIN_PX)) / OVERLAY_WAVE_MAX_PX;
+      el.style.transform = `scaleY(${scale.toFixed(4)})`;
+      el.style.opacity = (0.45 + amplitude * 0.55).toFixed(3);
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    push(level: number) {
+      const levels = levelsRef.current;
+      levels.copyWithin(0, 1);
+      levels[OVERLAY_WAVE_BAR_COUNT - 1] = level;
+      applyLevels(levels);
+    },
+    reset() {
+      levelsRef.current.fill(0);
+      applyLevels(levelsRef.current);
+    },
+  }), []);
+
+  useEffect(() => {
+    applyLevels(levelsRef.current);
+  }, []);
+
+  return (
+    <span className="recording-wave" aria-hidden="true">
+      {Array.from({ length: OVERLAY_WAVE_BAR_COUNT }, (_, index) => (
+        <i
+          key={index}
+          ref={(el) => {
+            barRefs.current[index] = el;
+          }}
+          style={{
+            transform: `scaleY(${OVERLAY_WAVE_MIN_SCALE.toFixed(4)})`,
+            opacity: 0.45,
+          }}
+        />
+      ))}
+    </span>
+  );
+}));
 const OVERLAY_PREVIEW_CHARS = 140;
 
 interface CorrectionPreview {
@@ -127,9 +185,7 @@ function InsertionRecovery({ operationId }: { operationId: number }) {
 
 export function RecordingOverlay() {
   const { language, t } = useI18n();
-  const [waveform, setWaveform] = useState<number[]>(
-    () => Array(OVERLAY_WAVE_BAR_COUNT).fill(0),
-  );
+  const waveformRef = useRef<WaveformHandle | null>(null);
   const [phase, setPhase] = useState<AppState["phase"]>("idle");
   const [stage, setStage] = useState<AppState["stage"]>("idle");
   const previousPhase = useRef<AppState["phase"]>("idle");
@@ -174,7 +230,7 @@ export function RecordingOverlay() {
         const peak = Number.isFinite(payload.peak) ? payload.peak : 0;
         const inputLevel = Math.max(rms * 3.5, peak);
         const normalizedLevel = inputLevel < 0.015 ? 0 : Math.min(1, inputLevel);
-        setWaveform((current) => [...current.slice(1), normalizedLevel]);
+        waveformRef.current?.push(normalizedLevel);
       }),
       listen<AppState>("app-state", ({ payload }) => {
         const recordingStarted = payload.phase === "recording" && previousPhase.current !== "recording";
@@ -198,7 +254,7 @@ export function RecordingOverlay() {
         setMessage(payload.message);
         setMessageCode(payload.messageCode);
         if (recordingStarted) {
-          setWaveform(Array(OVERLAY_WAVE_BAR_COUNT).fill(0));
+          waveformRef.current?.reset();
           setPreview(null);
         } else if (
           payload.phase === "processing" &&
@@ -324,17 +380,7 @@ export function RecordingOverlay() {
                 ? t("Ask Anything")
               : t("Listening")}
         </span>
-        <span className="recording-wave" aria-hidden="true">
-          {waveform.map((amplitude, index) => (
-            <i
-              key={index}
-              style={{
-                height: `${3 + amplitude * 14}px`,
-                opacity: 0.45 + amplitude * 0.55,
-              }}
-            />
-          ))}
-        </span>
+        <RecordingWaveform ref={waveformRef} />
         {voiceMode.mode === "translate" && voiceMode.targetLanguage && (
           <button
             className="translation-target-button"
