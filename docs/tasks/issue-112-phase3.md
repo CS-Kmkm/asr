@@ -321,14 +321,43 @@ Rust 1,062件（13件 ignored）、Clippy、評価スクリプトの Python テ�
 - [derived] 試行時のバイナリ照合では、この exe から当該ビルドの Vite エントリ `assets/index-DysVqopY.js` を検索できなかった。復旧処理とオーバーレイの実装は前回合格したリビジョンと同じで、クリック前に0.5秒を追加した試験でも空白だった。
 - [stated] `pnpm tauri build --no-bundle -- --locked --offline` で `7d4d2f2` をビルドし、生成された JS 名が exe に含まれていることを照合した。再試行は通常挿入、失敗からのコピー、キャンセルの3/3が合格。コピー前のボタンとコピー後の通知を撮影し、両方の入力欄が変わらずクリップボードが完全一致することを確認した。exe の SHA-256 は `51c527f9…`。証跡は `.ai/evaluation/phase3-review-recovery-tauri-f45346ba/`。
 
-## 状態と次の手順（2026-12-05 時点）
+### 画面横断の仕上げ・実機／VM 検証と B3 再計測（2026-12-06）
 
-- 統合済み：[#124](https://github.com/CS-Kmkm/asr/pull/124)（ドラフト #116〜#123 と選択文編集の意味保持ガード）、[#125](https://github.com/CS-Kmkm/asr/pull/125)（直前の結果の貼り付け、Smart の振り分け表示）。`main` は `415684d`。Rust 1,059件合格・13件 `ignored`、Vitest 241件合格。#112 は未完了のため開いたまま。
-- 残りは次の順に進める。各項目の判定条件は「実装順と判定」の表に従う。
-  1. **日本語の文章品質の評価（B3）**：同じ既知テキストで変更前後を比べ、意味・数値・否定・固有名詞・URL・コード・言語、読みやすさ、補正遅延を測る。固定セット `docs/eval_set/correction/correction-offline-v1.json` と `scripts/eval_correction.py`（`app` プロバイダーはアプリ自身の補正経路）を使う。ローカルの Qwen2.5-1.5B-Instruct Q4_K_M・llama.cpp を使い、外部 API は使わない。前回の比較手順は `.ai/evaluation/phase3-correction-0bbd41232a10/` にある。重大な事実の誤改変を増やす変更は採用しない。2026-12-05 に生成温度を0に固定し、依頼文・言い直した値・禁止の保持をガードに加えた（上の「日本語の文章品質」の3節）。固定セットで重大な誤改変の採用は、1回あたり4〜9件から0件になった。残りは次の3つ。
-     - 読みやすさの人手評価（`readability-blind.csv` の採点）
-     - プロンプトの例文の写し取り（ガードが拒否するので安全上の問題はない）
-     - ガードの拒否による整形の損失（拒否は1回あたり9件、内訳はすべて意味改変やプロンプト写し取りの正当拒否）。2026-12-06 にラテン文字の言い直し・`ないから`/`ないため` を追加し、固定セット外の日常日本語・日英混在の整形ペア約50件で誤拒否ゼロをユニットテストで確認済み（実モデルでの広域評価は未実施）
-  2. **初回起動から外部アプリへの挿入までの VM 一括計測（B1）**：前回は Windows の初回案内がフォーカスを占有して `BLOCKED`（上の「測定手順と現在地」）。専用 VM の `ASREvalReal` で初回案内を片付けてから再実行する。
-  3. **画面横断の確認**：録音開始からオーバーレイの実描画までの時間、スクリーンショット回帰、複数 DPI・マルチモニター、スクリーンリーダー。
-- 未決定：Codex の監査経路（`gpt-6.1-sol` が現アカウントで拒否される）をどうするかはユーザーの判断待ち。それまでの独立監査は Opus エージェント1回で代替し、その旨を報告する。
+PR #126（B3 日本語文章品質）と PR #127（B4 画面横断のアクセシビリティ・ダークモードコントラスト・日英ローカライズ・マルチ DPI オーバーレイ配置・表示/イベント順序）を `main`（`59f51995139b72a87c4a19aa07895244c1613162`）へ統合し、前後視覚チェック、専用 VM 実測、B3 拡張ガードの実モデル再計測を実施した。
+
+#### 1. PR #127 の前後視覚チェック・空 fixture スクリーンショット
+
+- 変更前 `415684d` と変更後 `1b0179b`（PR #127）を、最小幅 `900×620`（設定・履歴・辞書、空 fixture）とオーバーレイ 4 状態ギャラリー（録音中・処理中・挿入確認済み・挿入失敗＋コピー復旧、`520×460`）× ライト/ダーク × 日英の計 32 枚で比較した。
+- ダークモードのアクセント塗り（`.brand-mark`・`.primary` の `--on-accent: #0f172a`）、OFF トグル（`--toggle-off: #64748b`）、オーバーレイ枠線・ハイライト・スピナーのコントラスト改善を確認し、900×620 最小幅および日英でレイアウト崩れや見切れがないことを確認した。証跡と再現スクリプトは `.ai/evaluation/phase3-b4-visual-20261206/`（Git 管理外）。
+
+#### 2. 統合ビルド `59f5199` での実機・VM 検証
+
+`pnpm exec tauri build --no-bundle '--' --locked --offline` でフロントエンド資産（`assets/index-CJp33mKu.js`）を内蔵したリリースビルド（`local-voice-input.exe`、SHA-256 `8CA335FB59B62B1DCD8179F187052E81435335E8B5DEAD09F136C3976365E782`）を作成し、専用 VM `ASR-Eval`（`ASREvalReal`）およびホスト実機で以下を確認した。
+
+| 検証項目 | 結果 | 主な実測値・確認内容 | 証跡（Git 管理外） |
+| --- | --- | --- | --- |
+| VM 拡張挿入・入力ガード（`-ExpandedMatrix`） | `PASS` (11/11) | メモ帳・Edge・VS Code・Chrome・Windows Terminal・native EDIT の一致＋フォーカス移動・キャンセル・選択変更・最小化・クラッシュ復旧 | `.ai/evaluation/phase3-main-guards-20261206/` |
+| VM 処理中ガード（`-InflightGuards`） | `PASS` (4/4) | `ime-composition` / `cancel-processing` / `clipboard-rich` / `clipboard-newer-during-asr` | `.ai/evaluation/phase3-main-inflight-20261206/` |
+| VM 実モデル・メモ帳挿入（`-RealModelNotepad -RealRepeats 3`） | `PASS` (3/3) | 停止→メモ帳確認済み挿入：初回 `12,295.8 ms`、ウォーム `10,582.5 ms` / `10,258.3 ms`；ウォーム `record_ready` `31 ms`、`paste` `42〜56 ms` | `.ai/evaluation/phase3-main-real-notepad-20261206/` |
+| VM OS キー押下→オーバーレイ実描画遅延・配置 | `PASS` | `SendInput`→HWND 可視 p50 `56.59 ms` / p95 `57.21 ms`、実画面ピクセル描画 p50 `56.80 ms` / p95 `57.21 ms`（HWND 可視→実描画 p50 `0.0 ms`）。配置 `420×84 px`、水平中央誤差 `0.0 px`、下端余白 `24 px`（期待 `24 px`） | `.ai/evaluation/phase3-vm-b4-20261206/` |
+| 実機 WebView2 UIA / スクリーンリーダー露出 & 見出しフォーカス遷移 | `PASS` | `本文に移動` リンク・`メインナビゲーション` / `メイン` ランドマーク・`設定` の `ExpandCollapsePattern` (`Expanded`) を確認。VM 対話セッションで `履歴` / `辞書` を UIA `Invoke()` 直後に `FocusedElement` が `履歴` / `辞書` の `見出し`（`h1`）へ移動 | `.ai/evaluation/phase3-vm-b4-20261206/` · `.ai/evaluation/phase3-host-b4-20261206/` |
+| VM GUI 追加操作フロー（模擬 ASR + ローカルモック SSE） | 3/5 `PASS`（一部テスト環境制約） | `recovery_then_dictate`（失敗→コピー復旧→直後の連続 Dictate 挿入）`PASS`、`hold_to_talk`（長押し録音→解放挿入）`PASS`、`speak_to_edit_guard_reject`（禁止→依頼の意味反転を `edit_guard` が `paste: null` / `failed` で拒否し原文保持）`PASS`。`paste_last` は受信欄 B への完全一致挿入とクリップボード復元を確認（直前の初回 Dictate のみ起動直後 settle で `clipboard_only`）。`speak_to_edit_accept` は LLM 呼び出しを確認したが、同一プロセス内 native EDIT 受信欄では `clipboard_only` にフォールバック | `.ai/evaluation/phase3-vm-extra-flows-20261206/` |
+
+#### 3. B3 拡張ガードの実モデル再計測（`59f5199`）
+
+`cargo build --manifest-path src-tauri/Cargo.toml --release --example correction_eval --locked --offline` でビルドした `b3polish59f.exe`（SHA-256 `EB1B5290A62C3D3C4429557DDF9630E7BA102D4D0620483AC78C572AB2D7E94B`）を、従来と同条件のローカル Qwen2.5-1.5B-Instruct Q4_K_M・llama.cpp b11193 Vulkan・固定 36 ケースで 2 回計測した（`uv run --no-project python .ai/evaluation/phase3-ja-quality-415684dc5fc1/measure.py b3polish59f=.ai/evaluation/phase3-ja-quality-415684dc5fc1/b3polish59f.exe --reps 2`）。
+
+- 決定的ルール合格：`28/36`（否定の保持 `11/11`、命題の保持 `36/36`、情報追加 `0/36`、数字・名前照合 `35/36`）
+- ガード判定：拒否 `9/36`、正当検出 `9`、誤拒否 `0`、重大な誤改変の採用 `0`
+- 再現性：2 回の出力は完全一致（`candidates_identical_across_reps: true`）、前回監査版 `b3audited` との出力差分も `0` 件
+- 補正遅延（CLI 起動込み、VM 同時実行下）：p50 `326.0 ms` / p95 `473.0 ms`
+- 証跡：`.ai/evaluation/phase3-ja-quality-415684dc5fc1/b3polish59f-score.json`、`latency-b3polish59f.json`
+
+## 状態と次の手順（2026-12-06 時点）
+
+- 統合済み：[#124](https://github.com/CS-Kmkm/asr/pull/124)（ドラフト #116〜#123 と選択文編集の意味保持ガード）、[#125](https://github.com/CS-Kmkm/asr/pull/125)（直前の結果の貼り付け、Smart の振り分け表示）、[#126](https://github.com/CS-Kmkm/asr/pull/126)（B3 日本語文章品質）、[#127](https://github.com/CS-Kmkm/asr/pull/127)（B4 画面横断仕上げ）。`main` は `59f5199`。
+- ユーザー判断で Phase 3 対象外とした項目：初回起動コールド計測（B1）、ホスト 3 モニターのマルチ DPI 配置実測、物理 USB マイクのホットプラグ試験。
+- 残件：
+  - 人手評価：`.ai/evaluation/phase3-ja-quality-415684dc5fc1/readability-blind.csv`（72 行）の読みやすさ採点。
+  - 後続（必要に応じて別 Issue 扱い）：別プロセス受信欄での Speak to Edit 正常置換の VM 実測、実音声での復旧成功率。
+- 未決定：Codex の監査経路（`gpt-6.1-sol` が現アカウントで拒否される）の扱いはユーザー判断待ち。それまでの独立監査はクロスモデルまたは独立サブエージェントで代替する。
