@@ -573,18 +573,35 @@ fn place(window: &WebviewWindow, logical_size: (f64, f64)) -> tauri::Result<()> 
 }
 
 /// The physical position and size of a `logical_size` overlay centered at
-/// the bottom of `work_area`, `BOTTOM_MARGIN` above its edge.
+/// the bottom of `work_area`, `BOTTOM_MARGIN` above its edge. The overlay
+/// never leaves the work area: on a narrow or short one (high DPI, a large
+/// taskbar) it is shrunk to fit and, when the margin does not fit, pinned to
+/// the work area's top. An invalid scale factor counts as 100%.
 fn placement(
     work_area: Rect,
     scale_factor: f64,
     (width, height): (f64, f64),
 ) -> ((i32, i32), (u32, u32)) {
-    let width = (width * scale_factor).round() as u32;
-    let height = (height * scale_factor).round() as u32;
-    let bottom_margin = (BOTTOM_MARGIN * scale_factor).round() as i32;
-    let x = work_area.x + (work_area.width.saturating_sub(width) / 2) as i32;
-    let y = work_area.y + work_area.height as i32 - height as i32 - bottom_margin;
-    ((x, y), (width, height))
+    let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    // At least one pixel, unless the work area itself is empty.
+    let physical = |length: f64, limit: u32| {
+        ((length * scale_factor).round() as u32).clamp(limit.min(1), limit)
+    };
+    let width = physical(width, work_area.width);
+    let height = physical(height, work_area.height);
+    let bottom_margin = (BOTTOM_MARGIN * scale_factor).round() as i64;
+    let x = i64::from(work_area.x) + i64::from((work_area.width - width) / 2);
+    let bottom = i64::from(work_area.y) + i64::from(work_area.height);
+    let y = bottom
+        .saturating_sub(i64::from(height))
+        .saturating_sub(bottom_margin)
+        .max(i64::from(work_area.y));
+    let to_i32 = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    ((to_i32(x), to_i32(y)), (width, height))
 }
 
 /// A physical-pixel rectangle in virtual-screen coordinates.
@@ -832,6 +849,98 @@ mod tests {
             placement(work_area, 1.0, (200.0, 48.0)),
             ((-2560 + 1180, -360 + 1400 - 48 - 24), (200, 48))
         );
+    }
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The overlay lies entirely inside the work area.
+    fn assert_inside(work_area: Rect, ((x, y), (width, height)): ((i32, i32), (u32, u32))) {
+        let end = |start: i32, length: u32| i64::from(start) + i64::from(length);
+        assert!(x >= work_area.x && y >= work_area.y);
+        assert!(end(x, width) <= end(work_area.x, work_area.width));
+        assert!(end(y, height) <= end(work_area.y, work_area.height));
+    }
+
+    #[test]
+    fn placement_converts_fractional_and_high_dpi_scales() {
+        // 125%: 250x60 physical, 30 px margin.
+        let work_area = rect(0, 0, 1920, 1040);
+        let placed = placement(work_area, 1.25, (200.0, 48.0));
+        assert_eq!(placed, ((835, 1040 - 60 - 30), (250, 60)));
+        assert_inside(work_area, placed);
+        // 175%: 350x84 physical, 42 px margin.
+        let work_area = rect(0, 0, 3840, 2080);
+        let placed = placement(work_area, 1.75, (200.0, 48.0));
+        assert_eq!(placed, ((1745, 2080 - 84 - 42), (350, 84)));
+        assert_inside(work_area, placed);
+        // 200% with Voice Translate's width: 628x96 physical, 48 px margin.
+        let work_area = rect(0, 0, 3840, 2088);
+        let placed = placement(work_area, 2.0, (TRANSLATION_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(placed, ((1606, 2088 - 96 - 48), (628, 96)));
+        assert_inside(work_area, placed);
+    }
+
+    #[test]
+    fn placement_respects_a_work_area_moved_by_a_top_or_left_taskbar() {
+        let top_taskbar = rect(0, 48, 1920, 1032);
+        let placed = placement(top_taskbar, 1.0, (200.0, 48.0));
+        assert_eq!(placed, ((860, 48 + 1032 - 48 - 24), (200, 48)));
+        assert_inside(top_taskbar, placed);
+
+        let left_taskbar = rect(62, 0, 1858, 1080);
+        let placed = placement(left_taskbar, 1.0, (200.0, 48.0));
+        assert_eq!(placed, ((62 + 829, 1080 - 48 - 24), (200, 48)));
+        assert_inside(left_taskbar, placed);
+    }
+
+    #[test]
+    fn placement_shrinks_the_overlay_to_a_narrow_work_area() {
+        // 420 logical at 200% is 840 physical, wider than the work area.
+        let work_area = rect(100, 0, 500, 1000);
+        let placed = placement(
+            work_area,
+            2.0,
+            (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
+        );
+        assert_eq!(placed, ((100, 1000 - 168 - 48), (500, 168)));
+        assert_inside(work_area, placed);
+    }
+
+    #[test]
+    fn placement_never_rises_above_a_short_work_area() {
+        // Taller than the work area: shrunk to it and pinned to its top.
+        let work_area = rect(0, 200, 1920, 100);
+        let placed = placement(
+            work_area,
+            1.5,
+            (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
+        );
+        assert_eq!(placed, ((645, 200), (630, 100)));
+        assert_inside(work_area, placed);
+        // Fits, but not with the margin: pinned to the top, height kept.
+        let placed = placement(rect(0, 200, 1920, 80), 1.0, (200.0, 64.0));
+        assert_eq!(placed, ((860, 200), (200, 64)));
+        assert_inside(rect(0, 200, 1920, 80), placed);
+        // An empty work area yields an empty overlay at its origin.
+        let empty = placement(rect(10, 20, 0, 0), 1.0, (200.0, 48.0));
+        assert_eq!(empty, ((10, 20), (0, 0)));
+    }
+
+    #[test]
+    fn placement_treats_an_invalid_scale_factor_as_100_percent() {
+        let work_area = rect(0, 0, 1920, 1040);
+        let expected = placement(work_area, 1.0, (200.0, 48.0));
+        assert_eq!(expected, ((860, 1040 - 48 - 24), (200, 48)));
+        for scale_factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(placement(work_area, scale_factor, (200.0, 48.0)), expected);
+        }
     }
 
     #[test]

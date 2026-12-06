@@ -120,8 +120,8 @@ function InsertionRecovery({ operationId }: { operationId: number }) {
     <button className="secondary" type="button" disabled={copyState === "copying" || copyState === "copied"} onClick={() => void copy()}>
       {t(copyState === "copied" ? "Copied" : "Copy result")}
     </button>
-    {copyState === "copied" && <span>{t("Paste with Ctrl+V")}</span>}
-    {copyState === "failed" && <span>{t("Copy failed")}</span>}
+    {copyState === "copied" && <span role="status">{t("Paste with Ctrl+V")}</span>}
+    {copyState === "failed" && <span role="alert">{t("Copy failed")}</span>}
   </div>;
 }
 
@@ -266,7 +266,7 @@ export function RecordingOverlay() {
     const outcomeKey = insertionOutcomeNotices[notice.outcome];
     const detailKey = notice.detail ? insertionDetailLabels[notice.detail] : undefined;
     return (
-      <div className={`recording-overlay notice${confirmed ? " confirmed" : failed ? " failed" : sent ? " sent" : ""}`} role="status" aria-live="polite">
+      <div className={`recording-overlay notice${confirmed ? " confirmed" : failed ? " failed" : sent ? " sent" : ""}`} role={failed ? "alert" : "status"} aria-live={failed ? "assertive" : "polite"}>
         {confirmed ? <span aria-hidden="true">✓</span> : <span className="notice-mark" aria-hidden="true" />}
         <div className="processing-copy">
           <span className="recording-overlay-label">{outcomeKey ? t(outcomeKey) : notice.outcome}</span>
@@ -340,9 +340,10 @@ export function RecordingOverlay() {
             className="translation-target-button"
             type="button"
             title={t("Cycle the target language for this recording.")}
+            aria-label={`${t("Translation target")}: ${t(translationLanguageKeys[voiceMode.targetLanguage] ?? "Language")}`}
             onClick={() => void cycleVoiceTranslationTarget().catch(() => undefined)}
           >
-            {t(translationLanguageKeys[voiceMode.targetLanguage] ?? "Language")} ↻
+            {t(translationLanguageKeys[voiceMode.targetLanguage] ?? "Language")} <span aria-hidden="true">↻</span>
           </button>
         )}
         {cancelButton}

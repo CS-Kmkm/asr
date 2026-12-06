@@ -301,13 +301,19 @@ test("failed insertion can explicitly copy its result; unverified delivery only 
   await emit("app-state", { ...processing, phase: "error", stage: "error" });
   const recoverable = { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 1 };
   await emit("insertion-notice", recoverable);
+  // A failed insertion interrupts; other outcomes are announced politely.
+  expect(screen.getByRole("alert").getAttribute("aria-live")).toBe("assertive");
+  expect(screen.queryByRole("status")).toBeNull();
   expect(copyFailedInsertion).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "結果をコピー" }));
   expect(await screen.findByText("Ctrl+V で貼り付け")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("Ctrl+V で貼り付け");
   expect(copyFailedInsertion).toHaveBeenCalledExactlyOnceWith(1);
   expect(copyToClipboard).not.toHaveBeenCalled();
 
   await emit("insertion-notice", { ...recoverable, outcome: "paste_unverified", recoveryOperationId: null });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status").getAttribute("aria-live")).toBe("polite");
   expect(screen.queryByRole("button")).toBeNull();
   await emit("insertion-notice", { ...recoverable, outcome: "clipboard_only", recoveryOperationId: null });
   expect(screen.queryByRole("button")).toBeNull();
@@ -319,9 +325,31 @@ test("clipboard errors let the user try again within the same notice", async () 
   await emit("insertion-notice", { outcome: "insertion_failed", detail: null, durationMs: 8000, recoveryOperationId: 5 });
   const button = screen.getByRole("button", { name: "Copy result" });
   fireEvent.click(button);
-  expect(await screen.findByText("Copy failed")).toBeTruthy();
+  expect((await screen.findByText("Copy failed")).getAttribute("role")).toBe("alert");
   fireEvent.click(button);
   expect(await screen.findByText("Paste with Ctrl+V")).toBeTruthy();
+});
+
+test("the voice translation target button names the target language without its decorative arrow", async () => {
+  render(<I18nProvider language="ja"><RecordingOverlay /></I18nProvider>);
+  await emit("app-state", recording);
+  await emit("voice-mode", { mode: "translate", targetLanguage: "en" });
+  const button = screen.getByRole("button", { name: "翻訳先の言語: 英語" });
+  expect(button.classList.contains("translation-target-button")).toBe(true);
+  expect(button.querySelector("[aria-hidden='true']")?.textContent).toBe("↻");
+});
+
+test("Escape dismisses a shown Ask answer but not a preview in progress", async () => {
+  render(<I18nProvider language="en"><AskAnswerPanel /></I18nProvider>);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(dismissAskAnswer).not.toHaveBeenCalled();
+  await emit("ask-answer", { operationId: 3, payload: "An answer", kind: "generated" });
+  await emit("ask-answer-preview", { operationId: 4, text: "partial", active: true });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(dismissAskAnswer).not.toHaveBeenCalled();
+  await emit("ask-answer", { operationId: 4, payload: "Final answer", kind: "generated" });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(dismissAskAnswer).toHaveBeenCalledExactlyOnceWith(4);
 });
 
 test("a new take waiting for its model does not bring back a previous insertion notice if cancelled", async () => {

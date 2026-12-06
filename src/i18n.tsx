@@ -597,6 +597,7 @@ const en = {
   "No single word or term changed, so nothing was suggested.": "No single word or term changed, so nothing was suggested.",
   "This spelling is already known or was decided before.": "This spelling is already known or was decided before.",
   "Learning is off. Turn on Learn from my edits in Dictionary to use this.": "Learning is off. Turn on Learn from my edits in Dictionary to use this.",
+  "Recording playback": "Recording playback",
 } as const;
 export type MessageKey = keyof typeof en | keyof typeof backendMessages;
 const ja: Record<keyof typeof en, string> = {
@@ -1174,6 +1175,7 @@ const ja: Record<keyof typeof en, string> = {
   "No single word or term changed, so nothing was suggested.": "1語だけの変更ではないため、候補は作成されませんでした。",
   "This spelling is already known or was decided before.": "この表記は登録済みか、以前に判断済みです。",
   "Learning is off. Turn on Learn from my edits in Dictionary to use this.": "学習はオフです。使うには辞書画面で「自分の修正から学習する」をオンにしてください。",
+  "Recording playback": "録音の再生",
 } satisfies Record<keyof typeof en, string>;
 
 const catalogs = { en, ja } satisfies Record<UiLanguage, Record<keyof typeof en, string>>;

@@ -4,6 +4,7 @@ import { HistoryRetentionSelect } from "../components/HistoryRetentionSelect";
 import { translationLanguageRegistry, type HistoryAudioPayload, type HistoryFilter, type HistoryItem, type HistoryTextAction, type Settings } from "../types";
 import { insertionDetailLabels, insertionOutcomeLabels, useI18n } from "../i18n";
 import { TeachStyle } from "../components/StyleLearning";
+import { categoryLabels } from "../stylePresets";
 
 const filters = [
   { value: "all", label: "All", icon: "all" }, { value: "dictate", label: "Dictate", icon: "microphone" },
@@ -56,6 +57,13 @@ export function HistoryPage({ settings, settingsLoaded, history, filter, query =
   onTeach?: (id: number, editedText: string) => Promise<boolean>;
 }) {
   const { t } = useI18n();
+  // Unknown codes from newer or older builds stay readable as stored.
+  const languageLabel = (code: string) => {
+    const known = translationLanguageRegistry.find((language) => language.code === code);
+    return known ? t(known.label) : code;
+  };
+  const categoryLabel = (category: string) => Object.prototype.hasOwnProperty.call(categoryLabels, category)
+    ? t(categoryLabels[category as keyof typeof categoryLabels]) : category;
   const [searchDraft, setSearchDraft] = useState(query);
   useEffect(() => setSearchDraft(query), [query]);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -116,7 +124,7 @@ export function HistoryPage({ settings, settingsLoaded, history, filter, query =
         {onDismissResult && <IconButton icon="close" label={t("Dismiss result")} onClick={onDismissResult} />}
       </div>
     </section>}
-    {audioUrl && <audio className="history-player" src={audioUrl} controls autoPlay onError={onAudioError} />}
+    {audioUrl && <audio className="history-player" aria-label={t("Recording playback")} src={audioUrl} controls autoPlay onError={onAudioError} />}
     {loading && <p role="status">{t("Loading...")}</p>}
     {failed && <p role="alert">{t("History could not be loaded.")} {onSearch && <IconButton icon="refresh" label={t("Reload history")} onClick={() => onSearch(query)} />}</p>}
     {history.length === 0 && (loading || failed) ? null
@@ -132,8 +140,8 @@ export function HistoryPage({ settings, settingsLoaded, history, filter, query =
           <div className="history-meta"><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
             <span className="history-mode">{item.mode in modeLabels
               ? t(modeLabels[item.mode as keyof typeof modeLabels])
-              : item.mode}{item.targetLanguage ? ` · ${item.targetLanguage}` : ""}</span>
-            {item.appCategory && <small>{t("App category")}: {item.appCategory}</small>}
+              : item.mode}{item.targetLanguage ? ` · ${languageLabel(item.targetLanguage)}` : ""}</span>
+            {item.appCategory && <small>{t("App category")}: {categoryLabel(item.appCategory)}</small>}
             {item.insertionResult && <InsertionBadge result={item.insertionResult} detail={item.insertionDetail} />}
             {item.expiresAt && <small>{t("Deleted automatically:")} {new Date(item.expiresAt).toLocaleString()}</small>}</div>
           {item.sourceText && <HistoryText text={item.sourceText} label={t("Selected text")} onCopy={onCopyItem} />}
@@ -236,7 +244,11 @@ function HistoryText({ text, corrected = false, label, onCopy }: {
     tabIndex={0}
     title={t("Double-click to copy")}
     onDoubleClick={() => onCopy(text)}
-    onKeyDown={(event) => { if (event.key === "Enter") onCopy(text); }}
+    onKeyDown={(event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      onCopy(text);
+    }}
   >
     {label && <strong>{label}: </strong>}{text}
   </div>;

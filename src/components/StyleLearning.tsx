@@ -5,6 +5,8 @@ import type { HistoryItem, Settings, StylePreference, DictionaryMode } from "../
 import { RecentAppPicker } from "./RecentAppPicker";
 import { ModeChoice } from "../pages/DictionaryPage";
 
+const modeNames: Record<DictionaryMode, MessageKey> = { dictate: "Dictate", edit: "Edit", ask: "Ask" };
+
 const names: Record<StylePreference, MessageKey> = {
   formal: "Prefer polite endings", casual: "Prefer plain endings", bullets: "Prefer lists for enumerations", paragraphs: "Prefer connected paragraphs",
 };
@@ -66,7 +68,7 @@ export function LearnedStyleList({ settings }: { settings: Settings }) {
     <h3>{t("Confirmed style preferences")}</h3>
     {!settings.personalizationEnabled && <p>{t("Style preference saved. Enable Personalization to apply it.")}</p>}
     {settings.learnedStyleRules.map((rule, index) => <div className="setting-row" key={`${rule.preference}-${rule.scope}-${rule.modes.join(",")}-${index}`}>
-      <span>{t(names[rule.preference])} · {rule.scope} · {rule.modes.join(", ")}</span>
+      <span>{t(names[rule.preference])} · {rule.scope} · {rule.modes.map((mode) => Object.prototype.hasOwnProperty.call(modeNames, mode) ? t(modeNames[mode]) : mode).join(", ")}</span>
       <button disabled={busy} onClick={async () => {
         setBusy(true); setError(false);
         try { await setLearnedStyleRule(rule, false); } catch { setError(true); } finally { setBusy(false); }

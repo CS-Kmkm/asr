@@ -1360,13 +1360,15 @@ async fn start_owned_recording(
     if smart_route.is_some() {
         recording_overlay::reserve_smart_route();
     }
+    // Before the recording is shown, so the overlay appears at Voice
+    // Translate's width instead of growing right after it is shown.
+    recording_overlay::set_interactive(&app, mode == PipelineMode::Translate);
     emit_state(
         &app,
         &state,
         AppPhase::Recording,
         recording_message(take_mode, microphone_fell_back),
     );
-    recording_overlay::set_interactive(&app, mode == PipelineMode::Translate);
     if microphone_fell_back {
         // Shown inside the live view: the recording runs, on another device.
         recording_overlay::show_live_notice(&app, MICROPHONE_FALLBACK_HINT);

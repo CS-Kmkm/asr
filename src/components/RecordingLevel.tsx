@@ -20,7 +20,8 @@ export function RecordingLevel() {
     }).catch(() => {});
     return () => { active = false; unlisten?.(); };
   }, []);
-  return <div className="wave" aria-label={`${t("Input level")} ${Math.round(peak * 100)} ${t("percent")}`}>
+  const percent = Math.round(peak * 100);
+  return <div className="wave" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={`${t("Input level")} ${percent} ${t("percent")}`}>
     {WAVE_SCALES.map((scale, index) => <i key={index} style={{ height: Math.max(8, peak * 100 * scale) }} />)}
   </div>;
 }
