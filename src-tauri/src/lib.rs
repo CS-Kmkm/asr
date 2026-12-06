@@ -391,11 +391,14 @@ pub(crate) fn emit_state(app: &AppHandle, state: &AppState, phase: AppPhase, mes
 }
 
 pub(crate) fn emit_stage(app: &AppHandle, state: &AppState, stage: types::AppStage, message: &str) {
+    let phase = stage.phase();
+    let snapshot = state.transition_stage(stage, Some(message.into()));
+    // Sent before the overlay is shown, so its first frame already shows
+    // the new phase instead of a blank or stale view.
+    let _ = app.emit("app-state", snapshot);
     // The overlay is the feedback surface while the main window is hidden:
     // an Error shows its message there instead of only reaching the windows.
-    recording_overlay::publish(app, &stage.phase(), message);
-    let snapshot = state.transition_stage(stage, Some(message.into()));
-    let _ = app.emit("app-state", snapshot);
+    recording_overlay::publish(app, &phase, message);
 }
 
 pub(crate) fn emit_status(app: &AppHandle, kind: &str, message: &str) {
