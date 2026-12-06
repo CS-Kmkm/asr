@@ -7,6 +7,26 @@ from typing import Any
 from .backends import BackendError, cancelled_error
 
 
+_VALID_SAMPLE_TYPES = frozenset((int, float))
+
+
+def _validate_pcm_samples(samples: Any) -> Any:
+    if not isinstance(samples, list) or not 0 < len(samples) <= 32000:
+        raise BackendError("invalid_request", "Expected 1..32000 finite PCM samples in [-1, 1]")
+    if not set(map(type, samples)).issubset(_VALID_SAMPLE_TYPES):
+        raise BackendError("invalid_request", "Expected 1..32000 finite PCM samples in [-1, 1]")
+    try:
+        import numpy as np
+    except ImportError:
+        if any(not math.isfinite(v) or abs(v) > 1 for v in samples):
+            raise BackendError("invalid_request", "Expected 1..32000 finite PCM samples in [-1, 1]")
+        return samples
+    array = np.asarray(samples, dtype=np.float64)
+    if not (np.isfinite(array).all() and (np.abs(array) <= 1.0).all()):
+        raise BackendError("invalid_request", "Expected 1..32000 finite PCM samples in [-1, 1]")
+    return array.astype(np.float32, copy=False)
+
+
 class StreamingSession:
     def __init__(self, backend: Any) -> None:
         self.backend = backend
@@ -59,11 +79,8 @@ class StreamingSession:
                 offset = request.get("offset")
                 if type(offset) is not int or offset != self.offset:
                     raise BackendError("stream_sequence", "PCM must be contiguous and submitted once")
-                if not isinstance(samples, list) or not 0 < len(samples) <= 32000 or any(
-                    type(v) not in (int, float) or not math.isfinite(v) or abs(v) > 1 for v in samples
-                ):
-                    raise BackendError("invalid_request", "Expected 1..32000 finite PCM samples in [-1, 1]")
-                text = self.backend.decode_online(self.stream, samples, final=False)
+                validated = _validate_pcm_samples(samples)
+                text = self.backend.decode_online(self.stream, validated, final=False)
                 self.offset += len(samples)
                 result = self.result(text)
             elif operation == "stream_flush":

@@ -190,8 +190,13 @@ def _is_unspaced_script(char: str) -> bool:
     return any(start <= code <= end for start, end in _UNSPACED_SCRIPT_RANGES)
 
 
+_NO_SPACE_BEFORE = frozenset(".,!?;:)]}%")
+_NO_SPACE_AFTER = frozenset("([{")
+
+
 def join_segment_texts(texts: list[str]) -> str:
-    """Join segment texts with one space, except next to CJK, kana or full-width text.
+    """Join segment texts with one space, except next to CJK, kana, full-width,
+    or attached ASCII punctuation.
 
     Japanese and Chinese are written without spaces between words, so a space
     at a segment boundary would be inserted into the user's text verbatim.
@@ -201,7 +206,12 @@ def join_segment_texts(texts: list[str]) -> str:
         text = text.strip()
         if not text:
             continue
-        if joined and not (_is_unspaced_script(joined[-1]) or _is_unspaced_script(text[0])):
+        if (
+            joined
+            and not (_is_unspaced_script(joined[-1]) or _is_unspaced_script(text[0]))
+            and text[0] not in _NO_SPACE_BEFORE
+            and joined[-1] not in _NO_SPACE_AFTER
+        ):
             joined += " "
         joined += text
     return joined
@@ -471,7 +481,17 @@ class VibeVoiceBackend(ProgressReporting):
             kwargs: dict[str, Any] = {"device_map": "cuda"}
             if quantization == "4bit":
                 from transformers import BitsAndBytesConfig
-                kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
+                compute_dtype = (
+                    torch.bfloat16
+                    if getattr(torch.cuda, "is_bf16_supported", lambda: True)()
+                    else torch.float16
+                )
+                kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True,
+                    bnb_4bit_compute_dtype=compute_dtype,
+                )
             elif quantization == "8bit":
                 from transformers import BitsAndBytesConfig
                 kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
@@ -605,13 +625,20 @@ def _cancel_stopping_criteria(backend: ProgressReporting) -> Any:
     from transformers import StoppingCriteria, StoppingCriteriaList
 
     class _CancelCriteria(StoppingCriteria):
+        def __init__(self) -> None:
+            # Cache pre-allocated boolean tensors per (batch_size, device) to
+            # avoid per-token GPU allocations and host-to-device transfers.
+            self._tensors: dict[tuple[int, Any], tuple[Any, Any]] = {}
+
         def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
-            return torch.full(
-                (input_ids.shape[0],),
-                backend.is_cancel_requested(),
-                dtype=torch.bool,
-                device=input_ids.device,
-            )
+            key = (input_ids.shape[0], input_ids.device)
+            pair = self._tensors.get(key)
+            if pair is None:
+                false_t = torch.zeros((key[0],), dtype=torch.bool, device=key[1])
+                true_t = torch.ones((key[0],), dtype=torch.bool, device=key[1])
+                pair = (false_t, true_t)
+                self._tensors[key] = pair
+            return pair[1] if backend.is_cancel_requested() else pair[0]
 
     return StoppingCriteriaList([_CancelCriteria()])
 

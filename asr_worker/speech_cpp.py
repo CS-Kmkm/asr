@@ -264,9 +264,15 @@ def prepare(backend: Any, *, model_only: bool = False,
                     path = runtime / name
                     record(path, expected, publish_bytes(bundle.read(name), path, expected))
         else:
-            for name, expected in RUNTIME_FILES.items():
-                path = runtime / name
-                record(path, expected, verify(path, expected))
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=len(RUNTIME_FILES)) as pool:
+                pending = [
+                    (runtime / name, expected, pool.submit(verify, runtime / name, expected))
+                    for name, expected in RUNTIME_FILES.items()
+                ]
+                for path, expected, future in pending:
+                    record(path, expected, future.result())
     audio_model = home / model["revision"] / model["file"]
     stamp = acquire(f"https://huggingface.co/{model['repo']}/resolve/{model['revision']}/{model['file']}", audio_model, model["sha256"], backend)
     record(audio_model, model["sha256"], stamp)

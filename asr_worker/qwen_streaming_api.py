@@ -68,8 +68,12 @@ class QwenStreamingApiBackend(ProgressReporting):
     def decode_online(self, stream, samples, final):
         if stream["closed"]:
             raise BackendError("stream_missing", "Qwen streaming session is closed")
-        if samples:
-            payload = self._request("api/chunk", params={"session_id": stream["id"]}, content=struct.pack(f"<{len(samples)}f", *samples), headers={"Content-Type": "application/octet-stream"})
+        if len(samples):
+            if hasattr(samples, "astype") and hasattr(samples, "tobytes"):
+                content = samples.astype("<f4", copy=False).tobytes()
+            else:
+                content = struct.pack(f"<{len(samples)}f", *samples)
+            payload = self._request("api/chunk", params={"session_id": stream["id"]}, content=content, headers={"Content-Type": "application/octet-stream"})
         else:
             payload = {"text": ""}
         if final:

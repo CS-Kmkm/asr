@@ -107,6 +107,13 @@ class VibeVoiceLoadTests(IsolatedWorkerTestCase):
                 self.assertEqual(options["device_map"], "cuda")
                 if quantization == "bf16":
                     self.assertEqual(options["torch_dtype"], "bfloat16")
+                elif quantization == "4bit":
+                    self.assertEqual(options["quantization_config"], {
+                        "load_in_4bit": True,
+                        "bnb_4bit_quant_type": "nf4",
+                        "bnb_4bit_use_double_quant": True,
+                        "bnb_4bit_compute_dtype": "bfloat16",
+                    })
                 else:
                     self.assertEqual(options["quantization_config"], {f"load_in_{quantization}": True})
 

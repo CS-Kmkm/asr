@@ -138,11 +138,30 @@ def cuda_context_gpu(pid: int | None = None) -> tuple[bool | None, str | None]:
         return None, None
     pid = os.getpid() if pid is None else pid
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    procs: list[subprocess.Popen[str]] = []
     try:
-        apps = subprocess.run([executable, "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader"],
-                              capture_output=True, text=True, timeout=10, creationflags=flags, check=True).stdout
-        gpus = subprocess.run([executable, "--query-gpu=uuid,name", "--format=csv,noheader"],
-                              capture_output=True, text=True, timeout=10, creationflags=flags, check=True).stdout
+        try:
+            apps_proc = subprocess.Popen(
+                [executable, "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags,
+            )
+            procs.append(apps_proc)
+            gpus_proc = subprocess.Popen(
+                [executable, "--query-gpu=uuid,name", "--format=csv,noheader"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags,
+            )
+            procs.append(gpus_proc)
+            apps, _ = apps_proc.communicate(timeout=10)
+            gpus, _ = gpus_proc.communicate(timeout=10)
+        except BaseException:
+            for proc in procs:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    proc.communicate(timeout=2)
+            raise
+        if apps_proc.returncode != 0 or gpus_proc.returncode != 0:
+            return None, None
     except (OSError, subprocess.SubprocessError):
         return None, None
     names = dict(tuple(part.strip() for part in line.split(",", 1)) for line in gpus.splitlines() if "," in line)
@@ -173,7 +192,7 @@ class SherpaOnnxBackend(RuntimeAdapter):
         self.sherpa = sherpa_onnx
 
     def _threads(self) -> int:
-        return max(1, min(4, (os.cpu_count() or 2) // 2))
+        return max(2, min(8, (os.cpu_count() or 2) // 2))
 
     def _build(self, model: ManagedModel, paths: dict[str, Path], provider: str) -> tuple[Any, str]:
         if model.kind not in {"offline_transducer", "online_transducer"}:

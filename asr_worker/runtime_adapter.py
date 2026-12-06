@@ -85,11 +85,13 @@ def model_directory(runtime: str, model: ManagedModel) -> Path:
 
 
 def file_digest(path: Path) -> str:
-    result = hashlib.sha256()
     with path.open("rb") as stream:
+        if hasattr(hashlib, "file_digest"):
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        result = hashlib.sha256()
         for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
             result.update(chunk)
-    return result.hexdigest()
+        return result.hexdigest()
 
 
 def verify_file(path: Path, file: PinnedFile) -> None:
@@ -195,8 +197,16 @@ def fetch_model(runtime: str, model: ManagedModel, backend: ProgressReporting) -
                 raise
             except Exception as exc:
                 raise BackendError("hf_download_failed", f"Unable to download {file.name} for {model.display_name}: {type(exc).__name__}") from exc
-    for file in model.files:
-        verify_file(paths[file.name], file)
+    if len(model.files) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(4, len(model.files))) as pool:
+            futures = [pool.submit(verify_file, paths[file.name], file) for file in model.files]
+            for future in futures:
+                future.result()
+    else:
+        for file in model.files:
+            verify_file(paths[file.name], file)
     return paths
 
 
