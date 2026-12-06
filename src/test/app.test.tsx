@@ -187,7 +187,11 @@ test("a held recording rejected as quiet keeps one notice with an input-settings
     messageCode: "capture_no_voice_detected",
   });
   const notice = screen.getByRole("alert");
+  expect(notice.getAttribute("aria-live")).toBe("assertive");
   expect(notice.textContent).toContain("may be too quiet");
+  // The message itself is not a dead tab stop; the Copy button copies it.
+  expect(within(notice).queryByRole("button", { name: /may be too quiet/ })).toBeNull();
+  expect(within(notice).getByRole("button", { name: "Copy notification" })).toBeTruthy();
   fireEvent.click(within(notice).getByRole("button", { name: "Input settings" }));
   expect((await screen.findByText("Input gain")).closest("[hidden]")).toBeNull();
   // A repeated phase snapshot must not enqueue a second copy.
@@ -380,8 +384,9 @@ test("home offers direct copy and task navigation without secondary settings lin
 
 test("settings categories preserve shortcut drafts and expose only the active controls", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  expect(screen.getByRole("button", { name: "Settings" }).hasAttribute("aria-expanded")).toBe(false);
+  expect((await screen.findByRole("button", { name: "Settings" })).getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: "Language" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Shortcuts" }));
@@ -424,6 +429,8 @@ test("Home shows the recording status once while other pages keep the header sta
   expect(document.querySelector(".status-pill")).toBeNull();
   await navigate("History");
   expect(document.querySelector(".status-pill")).not.toBeNull();
+  expect(document.querySelector(".status-pill > span")!.getAttribute("aria-hidden")).toBe("true");
+  expect(document.querySelector(".brand-mark")!.getAttribute("aria-hidden")).toBe("true");
 });
 
 test("Setup offers a return from Models until the user navigates elsewhere", async () => {

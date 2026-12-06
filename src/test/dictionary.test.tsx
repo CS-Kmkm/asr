@@ -50,6 +50,27 @@ test("switching the edited entry moves focus to the updated editor", () => {
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reading" }));
 });
 
+test("Escape closes the inline editor and returns focus to the button that opened it", () => {
+  dictionary([{ id: 1, reading: "term", surface: "Term", aliases: [], category: null, appScope: null, priority: 0, source: "manual", createdAt: "" }]);
+  fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
+  const reading = screen.getByRole("textbox", { name: "Reading" });
+  fireEvent.change(reading, { target: { value: "draft" } });
+  // Escape that ends an IME conversion leaves the editor open.
+  fireEvent.keyDown(reading, { key: "Escape", isComposing: true });
+  expect(reading.closest("form")!.hidden).toBe(false);
+  fireEvent.keyDown(reading, { key: "Escape" });
+  expect(reading.closest("form")!.hidden).toBe(true);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add entry" }));
+  const edit = screen.getByRole("button", { name: /^Edit:/ });
+  fireEvent.click(edit);
+  expect(screen.getByRole("textbox", { name: "Reading" })).toHaveProperty("value", "term");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(document.activeElement).toBe(edit);
+  // A reopened Add starts empty instead of keeping the cancelled draft.
+  fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
+  expect(screen.getByRole("textbox", { name: "Reading" })).toHaveProperty("value", "");
+});
+
 test("invalid priority is explained in the DOM and cannot be submitted", async () => {
   const { onAdd } = dictionary();
   fireEvent.click(screen.getByRole("button", { name: "Add entry" }));

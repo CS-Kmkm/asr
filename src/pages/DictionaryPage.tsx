@@ -63,6 +63,25 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
   const editorRef = useRef<HTMLFormElement>(null);
   const [editing, setEditing] = useState<number | null>(null);
   useEffect(() => { if (editorOpen) editorRef.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [editorOpen, editing]);
+  // Closing the editor returns focus to the Add or Edit button that opened it.
+  // Add is remounted when the editor closes, so it is looked up again.
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const editorTrigger = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (editorOpen || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    const trigger = editorTrigger.current?.isConnected ? editorTrigger.current : toolbarRef.current?.querySelector<HTMLButtonElement>("button");
+    trigger?.focus();
+  }, [editorOpen]);
+  function openEditor(trigger: HTMLElement) {
+    editorTrigger.current = trigger;
+    setEditorOpen(true);
+  }
+  function closeEditor() {
+    setEditing(null); setForm(emptyForm); setEditorOpen(false);
+    restoreFocus.current = true;
+  }
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<"all" | "manual" | "auto" | "learned">("all");
   const [candidateScopes, setCandidateScopes] = useState<Record<number, CandidateScope>>({});
@@ -92,10 +111,10 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
     const priority = parsePriority(form.priority, storedPriority);
     if (priority === null) return;
     const ok = editing === null ? await onAdd(toInput(form, priority)) : await onUpdate(editing, toInput(form, priority));
-    if (ok) { setForm(emptyForm); setEditing(null); setEditorOpen(false); }
+    if (ok) closeEditor();
   }
-  function edit(entry: DictionaryEntry) {
-    setEditorOpen(true);
+  function edit(entry: DictionaryEntry, trigger: HTMLElement) {
+    openEditor(trigger);
     setEditing(entry.id);
     setForm({ reading: entry.reading, surface: entry.surface, category: entry.category ?? "", aliases: entry.aliases.join("\n"), priority: String(entry.priority), appScope: entry.appScope ?? "", modes: effectiveModes(entry.modes) });
   }
@@ -119,19 +138,25 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
     await onImport(csv);
   }
   return <section className="panel compact-page-panel">
-    <div className="dictionary-toolbar">
+    <div className="dictionary-toolbar" ref={toolbarRef}>
       <input type="search" aria-label={t("Search dictionary")} placeholder={t("Search dictionary")} value={query} onChange={(event) => setQuery(event.target.value)} />
       <select aria-label={t("Dictionary source")} value={source} onChange={(event) => setSource(event.target.value as typeof source)}><option value="all">{t("All")}</option><option value="auto">{t("Auto-added")}</option><option value="manual">{t("Manually-added")}</option><option value="learned">{t("Learned from edits")}</option></select>
-      {!editorOpen && <IconButton icon="add" label={t("Add entry")} className="primary" onClick={() => { setEditing(null); setForm(emptyForm); setEditorOpen(true); }} />}
+      {!editorOpen && <IconButton icon="add" label={t("Add entry")} className="primary" onClick={(event) => { setEditing(null); setForm(emptyForm); openEditor(event.currentTarget); }} />}
     </div>
     <details className="utility-disclosure"><summary>{t("Import CSV")}</summary><HelpHint label={t("Import CSV")}>{t("CSV format help")}</HelpHint><input aria-label={t("Import CSV")} ref={importInput} type="file" accept=".csv,text/csv" onChange={(event) => void importFile(event.target.files?.[0])} /></details>
     {importError && <p role="alert">{t("CSV encoding error")}</p>}
-    <form ref={editorRef} hidden={!editorOpen} className="steps dictionary-form" onSubmit={(event) => void submit(event)}>
+    <form ref={editorRef} hidden={!editorOpen} className="steps dictionary-form" onSubmit={(event) => void submit(event)} onKeyDown={(event) => {
+      // Escape first ends an IME conversion or closes an open help tooltip.
+      if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.target instanceof Element && event.target.closest(".help-hint")?.querySelector('[role="tooltip"]')) return;
+      event.preventDefault();
+      closeEditor();
+    }}>
       {([ ["Reading", "reading", true], ["Surface", "surface", true], ["Category", "category", false], ["Aliases", "aliases", false], ["Scope", "appScope", false] ] as const).map(([label, key, required]) => <div className="setting-row" key={key}><div className="setting-title"><strong>{t(label)}</strong>{key === "aliases" && <HelpHint label={t(label)}>{t("One alias per line")}</HelpHint>}</div>{key === "aliases" ? <textarea aria-label={t(label)} placeholder={t("One alias per line")} value={form.aliases} onChange={(event) => setForm({ ...form, aliases: event.target.value })} /> : <input aria-label={t(label)} value={form[key]} required={required} onChange={(event) => setForm({ ...form, [key]: event.target.value })} />}</div>)}
       <div className="setting-row"><div><strong>{t("Priority")}</strong></div><input ref={priorityInput} type="number" step={1} min={Math.min(PRIORITY_MIN, storedPriority ?? 0)} max={Math.max(PRIORITY_MAX, storedPriority ?? 0)} aria-label={t("Priority")} aria-invalid={priorityInvalid} value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })} /></div>
       {priorityInvalid && <p className="settings-error" role="alert">{priorityMessage}</p>}
       <ModeChoice value={form.modes} onChange={(modes) => setForm({ ...form, modes })} />
-      <div><IconButton icon={editing === null ? "add" : "save"} label={editing === null ? t("Add entry") : t("Save entry")} className="primary" type="submit" /><IconButton icon="close" label={t("Cancel")} type="button" onClick={() => { setEditing(null); setForm(emptyForm); setEditorOpen(false); }} /></div>
+      <div><IconButton icon={editing === null ? "add" : "save"} label={editing === null ? t("Add entry") : t("Save entry")} className="primary" type="submit" /><IconButton icon="close" label={t("Cancel")} type="button" onClick={closeEditor} /></div>
     </form>
 
 
@@ -145,6 +170,6 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
         <ModeChoice value={scope.modes} context={context} onChange={(modes) => setCandidateScopes({ ...candidateScopes, [candidate.id]: { ...scope, modes } })} />
         <label>{t("Scope")} <input aria-label={`${t("Scope")}: ${context}`} placeholder={t("Optional global, app:key, or category:name scope.")} value={scope.appScope ?? ""} onChange={(event) => setCandidateScopes({ ...candidateScopes, [candidate.id]: { ...scope, appScope: event.target.value } })} /></label>
       </details></div><div><IconButton icon="check" label={t("Confirm")} context={context} className="primary" onClick={() => confirmCandidate(candidate.id)} /><IconButton icon="close" label={t("Reject")} context={`${candidate.originalSpan} → ${candidate.preferredSpan}`} onClick={() => onRejectCandidate(candidate.id)} /></div></div>; })}</div>}
-    {entries.length === 0 ? <Empty icon="dictionary" title={t("No dictionary entries yet")} /> : visible.length === 0 ? <Empty icon="search" title={t("No matching dictionary entries")} /> : <div className="history-list">{visible.map((entry) => <div key={entry.id} className="setting-row"><div className="dictionary-entry"><div className="dictionary-entry-title"><strong>{entry.surface}</strong>{entry.source === "auto" && <span className="entry-badge">{t("Auto-added")}</span>}{entry.source === "learned" && <span className="entry-badge">{t("Learned")}</span>}{entry.modes && entry.modes.length > 0 && entry.modes.length < dictionaryModes.length && <span className="entry-badge">{entry.modes.map((mode) => t(modeLabels[mode])).join(", ")}</span>}{entry.priority !== 0 && <span className="entry-badge">{t("priority")} {entry.priority}</span>}{entry.appScope && <span className="entry-badge">{t("scope:")} {entry.appScope}</span>}</div><p>{entry.reading}{entry.category ? ` · ${entry.category}` : ""}{entry.aliases.length ? ` · ${t("aliases:")} ${entry.aliases.join(", ")}` : ""}</p></div><div><IconButton icon="writing" label={t("Edit")} context={`${entry.surface} (${entry.reading})${entry.appScope ? ` · ${entry.appScope}` : ""}`} onClick={() => edit(entry)} /><IconButton icon="trash" label={t("Delete")} context={`${entry.surface} (${entry.reading})${entry.appScope ? ` · ${entry.appScope}` : ""}`} className="danger-button" onClick={() => { if (window.confirm(`${t("Delete dictionary entry")}: “${entry.surface}”`)) onDelete(entry.id); }} /></div></div>)}</div>}
+    {entries.length === 0 ? <Empty icon="dictionary" title={t("No dictionary entries yet")} /> : visible.length === 0 ? <Empty icon="search" title={t("No matching dictionary entries")} /> : <div className="history-list">{visible.map((entry) => <div key={entry.id} className="setting-row"><div className="dictionary-entry"><div className="dictionary-entry-title"><strong>{entry.surface}</strong>{entry.source === "auto" && <span className="entry-badge">{t("Auto-added")}</span>}{entry.source === "learned" && <span className="entry-badge">{t("Learned")}</span>}{entry.modes && entry.modes.length > 0 && entry.modes.length < dictionaryModes.length && <span className="entry-badge">{entry.modes.map((mode) => t(modeLabels[mode])).join(", ")}</span>}{entry.priority !== 0 && <span className="entry-badge">{t("priority")} {entry.priority}</span>}{entry.appScope && <span className="entry-badge">{t("scope:")} {entry.appScope}</span>}</div><p>{entry.reading}{entry.category ? ` · ${entry.category}` : ""}{entry.aliases.length ? ` · ${t("aliases:")} ${entry.aliases.join(", ")}` : ""}</p></div><div><IconButton icon="writing" label={t("Edit")} context={`${entry.surface} (${entry.reading})${entry.appScope ? ` · ${entry.appScope}` : ""}`} onClick={(event) => edit(entry, event.currentTarget)} /><IconButton icon="trash" label={t("Delete")} context={`${entry.surface} (${entry.reading})${entry.appScope ? ` · ${entry.appScope}` : ""}`} className="danger-button" onClick={() => { if (window.confirm(`${t("Delete dictionary entry")}: “${entry.surface}”`)) onDelete(entry.id); }} /></div></div>)}</div>}
   </section>;
 }

@@ -62,6 +62,18 @@ export function AskAnswerPanel() {
   };
   const displayedAnswer = answerKind === "notice" ? translateAppMessage(language, answer) ?? answer : answer;
   const previewing = preview !== null;
+  const answerReady = !!answer && !previewing;
+  // Escape dismisses exactly when the Dismiss button would.
+  useEffect(() => {
+    if (!answerReady) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      void dismissAskAnswer(operationId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [answerReady, operationId]);
   // Partial text is never copyable or announced: only the validated answer
   // enters the polite live region, once, when it replaces the preview.
   return <main className="ask-answer-panel" aria-busy={previewing}>
@@ -71,6 +83,6 @@ export function AskAnswerPanel() {
       <div className="ask-answer-text ask-answer-preview" aria-live="off" data-operation-id={preview.operationId}>{preview.text}</div>
     </>}
     <div className="ask-answer-text" aria-live="polite" hidden={previewing}>{displayedAnswer}</div>
-    <div className="ask-answer-actions"><button className="secondary" type="button" disabled={!answer || previewing} onClick={() => void copyToClipboard(displayedAnswer)}>{t("Copy")}</button><button className="secondary" type="button" disabled={!answer || previewing} onClick={() => void dismiss()}>{t("Dismiss")}</button></div>
+    <div className="ask-answer-actions"><button className="secondary" type="button" disabled={!answerReady} onClick={() => void copyToClipboard(displayedAnswer)}>{t("Copy")}</button><button className="secondary" type="button" disabled={!answerReady} onClick={() => void dismiss()}>{t("Dismiss")}</button></div>
   </main>;
 }

@@ -857,7 +857,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
       }}>{t("Skip to content")}</a>
       <aside>
         <div className="brand">
-          <span className="brand-mark">LV</span>
+          <span className="brand-mark" aria-hidden="true">LV</span>
           <div className="sr-only">
             <strong>{t("Local Voice")}</strong>
             <small>{t("Windows input")}</small>
@@ -868,7 +868,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             <button key={item.id} aria-label={t(item.label)} title={t(item.label)} className={page === item.id ? "active" : ""} aria-current={page === item.id ? "page" : undefined} onClick={() => setPage(item.id)}><Icon name={pageIcons[item.id]} /></button>
           ))}
           <div className="nav-divider" />
-          <button aria-label={t("Settings")} title={t("Settings")} className={settingsArea ? "active" : ""} onClick={() => setPage("settings")}><Icon name="settings" /></button>
+          <button aria-label={t("Settings")} title={t("Settings")} className={settingsArea ? "active" : ""} aria-expanded={settingsArea} onClick={() => setPage("settings")}><Icon name="settings" /></button>
           {settingsArea && <div className="settings-nav">
             {settingsPages.map(item => {
               const active = page === item.id && (!item.section || settingsSection === item.section);
@@ -889,7 +889,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             <h1 ref={pageHeadingRef} tabIndex={-1}>{t(pageLabel)}</h1>
           </div>
           {page !== "dashboard" && <div className={`status-pill ${state.phase}`}>
-            <span />
+            <span aria-hidden="true" />
             {statusLabel}
           </div>}
         </header>
@@ -1042,12 +1042,13 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
       {(shownNotice || (shownProgress && !progressNoticeHidden)) && (
         <div
           className={`notice ${shownNotice?.severity ?? "info"}${preparingModel && !showingStartupWarning ? " loading" : ""}`}
-          aria-live="polite"
+          aria-live={shownNotice?.severity === "error" ? "assertive" : "polite"}
           role={shownNotice?.severity === "error" ? "alert" : "status"}
         >
           {preparingModel && !showingStartupWarning && <span className="progress-ring" aria-hidden="true" />}
           <div className="notice-body">
-            <button
+            {/* Keyboard users copy with the Copy notification button beside it. */}
+            <div
               className="notice-message"
               onDoubleClick={() => void copyNotice()}
               title={t("Double-click to copy")}
@@ -1056,7 +1057,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
                 (shownProgress?.stage === "download"
                   ? t("Downloading the speech model files.")
                   : t("Loading the speech model."))}
-            </button>
+            </div>
             {shownProgress && !progressNoticeHidden && <ModelProgressBar progress={shownProgress} />}
           </div>
           {shownNotice?.code === NO_VOICE_CODE && (
