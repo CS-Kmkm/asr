@@ -218,7 +218,7 @@ impl RecordingDriver for Desktop<'_> {
         if let Some(live_drain_ms) = live_drain_ms {
             trace.span(TakeSpan::LiveDrain, live_drain_ms);
         }
-        let settings = storage.get_settings().map_err(command_error)?;
+        let settings = stop_settings.map_err(command_error)?;
         let disconnected = microphone_disconnected(reason, &artifact_result);
         let artifact = artifact_result.map_err(|error| {
             report_capture_failure(error, disconnected, |message| {

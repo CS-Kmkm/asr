@@ -1108,24 +1108,34 @@ impl JsonlTranscriber {
     ) -> Result<Value, AsrError> {
         // A request may be preceded by progress notifications carrying the same
         // id; the response is the first line that reports an outcome.
+        // Sanitize and parse each line once instead of twice.
         loop {
             let line = worker.read_line(response_timeout).await?;
-            match Self::parse_progress(&line, expected_id) {
-                Some(progress) => {
-                    let _ = self.progress.send(progress);
-                }
-                None => {
+            let sanitized = Self::sanitize_response_unicode(&line);
+            if let Ok(message) = serde_json::from_slice::<Value>(&sanitized) {
+                if message.get("ok").is_none()
+                    && message.get("event") == Some(&json!("progress"))
+                    && message.get("id") == Some(expected_id)
+                {
+                    if let Ok(progress) = serde_json::from_value::<LoadProgress>(message) {
+                        let _ = self.progress.send(progress);
+                        continue;
+                    }
                     worker.in_flight = false;
                     return Self::validate_response(&line, expected_id);
                 }
+                worker.in_flight = false;
+                std::str::from_utf8(&line).map_err(|_| {
+                    AsrError::Protocol("worker response was not valid UTF-8".into())
+                })?;
+                return Self::validate_parsed_response(message, expected_id);
             }
+            worker.in_flight = false;
+            return Self::validate_response(&line, expected_id);
         }
     }
-    /// Recognize a progress notification for the request being awaited.
-    ///
-    /// Notifications repeat the request id and carry `event` instead of `ok`,
-    /// so anything else — including a malformed notification — is handed to
-    /// response validation and reported as a protocol error.
+
+    #[cfg(test)]
     fn parse_progress(line: &[u8], expected_id: &Value) -> Option<LoadProgress> {
         let sanitized = Self::sanitize_response_unicode(line);
         let message: Value = serde_json::from_slice(&sanitized).ok()?;
@@ -1144,6 +1154,10 @@ impl JsonlTranscriber {
         let sanitized = Self::sanitize_response_unicode(line);
         let response: Value = serde_json::from_slice(&sanitized)
             .map_err(|error| AsrError::Protocol(error.to_string()))?;
+        Self::validate_parsed_response(response, expected_id)
+    }
+
+    fn validate_parsed_response(response: Value, expected_id: &Value) -> Result<Value, AsrError> {
         if response.get("id") != Some(expected_id) {
             return Err(AsrError::Protocol(
                 "response id did not match request id".into(),
@@ -1164,7 +1178,13 @@ impl JsonlTranscriber {
     /// code points. They are not Unicode scalar values, so serde_json correctly
     /// rejects `\uD800` through `\uDFFF` unless they form a valid pair. Keep
     /// valid pairs and escaped backslashes intact, replacing only lone escapes.
-    fn sanitize_response_unicode(line: &[u8]) -> Vec<u8> {
+    fn sanitize_response_unicode(line: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+        // Fast path: valid UTF-8 without any `\u` escape needs zero copying.
+        if let Ok(text) = std::str::from_utf8(line) {
+            if !text.contains("\\u") {
+                return std::borrow::Cow::Borrowed(line);
+            }
+        }
         let decoded = String::from_utf8_lossy(line);
         let bytes = decoded.as_bytes();
         let mut sanitized = Vec::with_capacity(bytes.len());
@@ -1220,7 +1240,7 @@ impl JsonlTranscriber {
             sanitized.extend_from_slice(&bytes[index..index + 6]);
             index += 6;
         }
-        sanitized
+        std::borrow::Cow::Owned(sanitized)
     }
 
     fn parse_unicode_escape(bytes: &[u8], index: usize) -> Option<u16> {

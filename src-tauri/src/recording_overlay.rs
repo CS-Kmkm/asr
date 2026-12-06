@@ -66,6 +66,21 @@ static SUBTITLES: AtomicBool = AtomicBool::new(false);
 /// The window handle of the session's captured target (0 for none). The
 /// overlay is placed on that window's monitor.
 static ANCHOR: AtomicI64 = AtomicI64::new(0);
+type PhysicalPlacement = ((i32, i32), (u32, u32));
+
+/// Last applied physical `(position, size)` while the overlay is visible.
+/// Cleared on hide so display changes always re-apply cleanly.
+static LAST_PLACEMENT: std::sync::Mutex<Option<PhysicalPlacement>> = std::sync::Mutex::new(None);
+/// Monotonic epoch incremented on hide so a concurrent background `place()`
+/// never repopulates the cache after the overlay was hidden.
+static PLACEMENT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn clear_placement_cache() {
+    PLACEMENT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut guard) = LAST_PLACEMENT.lock() {
+        *guard = None;
+    }
+}
 
 /// Places the overlay on the monitor of the window a session targets.
 pub(crate) fn set_anchor(window_handle: isize) {
@@ -186,6 +201,7 @@ pub(crate) fn set_phase(app: &AppHandle, phase: &AppPhase) {
         }
     } else {
         let _ = window.hide();
+        clear_placement_cache();
     }
 }
 
@@ -509,6 +525,7 @@ fn show_notice(
                 }
                 if let Some(window) = handle.get_webview_window(WINDOW_LABEL) {
                     let _ = window.hide();
+                    clear_placement_cache();
                 }
             }
         });
@@ -568,8 +585,24 @@ fn place(window: &WebviewWindow, logical_size: (f64, f64)) -> tauri::Result<()> 
         monitor.scale_factor(),
         logical_size,
     );
+    let epoch = PLACEMENT_EPOCH.load(Ordering::Acquire);
+    if LAST_PLACEMENT
+        .lock()
+        .is_ok_and(|guard| *guard == Some((position, size)))
+    {
+        return Ok(());
+    }
+    // Never hold `LAST_PLACEMENT` across Win32/Tauri window calls: they
+    // dispatch synchronously to the main UI thread, which also calls
+    // `place()` and `clear_placement_cache()`.
     window.set_position(PhysicalPosition::new(position.0, position.1))?;
-    window.set_size(PhysicalSize::new(size.0, size.1))
+    window.set_size(PhysicalSize::new(size.0, size.1))?;
+    if let Ok(mut guard) = LAST_PLACEMENT.lock() {
+        if PLACEMENT_EPOCH.load(Ordering::Acquire) == epoch {
+            *guard = Some((position, size));
+        }
+    }
+    Ok(())
 }
 
 /// The physical position and size of a `logical_size` overlay centered at

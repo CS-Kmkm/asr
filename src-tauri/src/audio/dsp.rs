@@ -108,10 +108,14 @@ pub(super) fn enhance_audio_with_vad(
         return;
     }
 
-    sanitize_and_high_pass(samples, sample_rate);
-    suppress_stationary_noise(samples, sample_rate, config.noise_suppression, vad);
+    let mut sum_sq = sanitize_and_high_pass(samples, sample_rate);
+    if let Some(suppressed_sum_sq) =
+        suppress_stationary_noise(samples, sample_rate, config.noise_suppression, vad)
+    {
+        sum_sq = suppressed_sum_sq;
+    }
 
-    let measured_rms = meter(samples).rms;
+    let measured_rms = (sum_sq / samples.len() as f64).sqrt() as f32;
     let automatic_gain = if config.automatic_gain && measured_rms > 0.000_1 {
         // -20 dBFS is a conservative speech target. The cap prevents quiet
         // recordings from turning residual background noise into loud audio.
@@ -155,20 +159,29 @@ pub(super) fn raw_voice_floor(config: AudioEnhancementConfig, processed_rms: f32
     }
 }
 
-fn sanitize_and_high_pass(samples: &mut [f32], sample_rate: u32) {
+fn sanitize_and_high_pass(samples: &mut [f32], sample_rate: u32) -> f64 {
     let cutoff_hz = 70.0f32;
     let dt = 1.0 / sample_rate as f32;
     let rc = 1.0 / (2.0 * std::f32::consts::PI * cutoff_hz);
     let alpha = rc / (rc + dt);
     let mut previous_input = 0.0f32;
     let mut previous_output = 0.0f32;
+    let mut sum_sq = 0.0f64;
     for sample in samples {
         let input = if sample.is_finite() { *sample } else { 0.0 };
         let output = alpha * (previous_output + input - previous_input);
         previous_input = input;
         previous_output = output;
         *sample = output;
+        let clamped = if output.is_finite() {
+            output.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let value = f64::from(clamped);
+        sum_sq += value * value;
     }
+    sum_sq
 }
 
 fn silent_noise_floor(samples: &[f32], sample_rate: u32, vad: EnergyVadConfig) -> Option<f32> {
@@ -181,8 +194,9 @@ fn silent_noise_floor(samples: &[f32], sample_rate: u32, vad: EnergyVadConfig) -
     if silent_levels.is_empty() {
         return None;
     }
-    silent_levels.sort_by(f32::total_cmp);
-    Some(silent_levels[silent_levels.len() / 2].max(0.000_5))
+    let mid = silent_levels.len() / 2;
+    let (_, median, _) = silent_levels.select_nth_unstable_by(mid, f32::total_cmp);
+    Some((*median).max(0.000_5))
 }
 
 fn suppress_stationary_noise(
@@ -190,9 +204,9 @@ fn suppress_stationary_noise(
     sample_rate: u32,
     level: NoiseSuppressionLevel,
     vad: EnergyVadConfig,
-) {
+) -> Option<f64> {
     let strength = match level {
-        NoiseSuppressionLevel::Off => return,
+        NoiseSuppressionLevel::Off => return None,
         NoiseSuppressionLevel::Low => 1.5,
         NoiseSuppressionLevel::Medium => 2.0,
         NoiseSuppressionLevel::High => 2.8,
@@ -200,9 +214,7 @@ fn suppress_stationary_noise(
     let frame_len = (sample_rate as usize / 100).max(1); // 10 ms
                                                          // Dense speech is not a noise sample. Without a VAD-silent frame, leave
                                                          // the signal alone rather than estimating the floor from quiet phonemes.
-    let Some(noise_floor) = silent_noise_floor(samples, sample_rate, vad) else {
-        return;
-    };
+    let noise_floor = silent_noise_floor(samples, sample_rate, vad)?;
     let threshold = noise_floor * strength;
     let minimum_gain = match level {
         NoiseSuppressionLevel::Low => 0.45,
@@ -211,6 +223,7 @@ fn suppress_stationary_noise(
         NoiseSuppressionLevel::Off => 1.0,
     };
     let mut smoothed_gain = 1.0f32;
+    let mut sum_sq = 0.0f64;
     for frame in samples.chunks_mut(frame_len) {
         let rms = meter(frame).rms;
         let target_gain = if rms >= threshold {
@@ -226,9 +239,18 @@ fn suppress_stationary_noise(
         };
         smoothed_gain += (target_gain - smoothed_gain) * smoothing;
         for sample in frame {
-            *sample *= smoothed_gain;
+            let scaled = *sample * smoothed_gain;
+            *sample = scaled;
+            let clamped = if scaled.is_finite() {
+                scaled.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let value = f64::from(clamped);
+            sum_sq += value * value;
         }
     }
+    Some(sum_sq)
 }
 
 fn soft_limit(value: f32) -> f32 {

@@ -373,12 +373,32 @@ impl Protocol {
                 let pcm = &wav[WAV_HEADER_BYTES as usize..];
                 self.active = Some((id, (pcm.len() as u64 * 500) / u64::from(rate)));
                 let upload = async {
+                    // Batch chunk JSON lines into 64 KiB writes to avoid a
+                    // per-chunk Value allocation, write syscall, and pipe flush.
+                    const BATCH_FLUSH_BYTES: usize = 64 * 1024;
+                    let mut batch = String::with_capacity(BATCH_FLUSH_BYTES + CHUNK_BYTES * 2);
                     for (seq, chunk) in pcm.chunks(CHUNK_BYTES).enumerate() {
-                        send(
-                            pipe,
-                            json!({"type":"chunk","id":&target,"seq":seq,"pcm":STANDARD.encode(chunk)}),
+                        use std::fmt::Write as _;
+                        let _ = write!(batch, "{{\"type\":\"chunk\",\"id\":\"{target}\",\"seq\":{seq},\"pcm\":\"");
+                        STANDARD.encode_string(chunk, &mut batch);
+                        batch.push_str("\"}\n");
+                        if batch.len() >= BATCH_FLUSH_BYTES {
+                            tokio::time::timeout(
+                                REQUEST_WRITE_TIMEOUT,
+                                pipe.write_all(batch.as_bytes()),
+                            )
+                            .await
+                            .map_err(|_| AsrError::Timeout)??;
+                            batch.clear();
+                        }
+                    }
+                    if !batch.is_empty() {
+                        tokio::time::timeout(
+                            REQUEST_WRITE_TIMEOUT,
+                            pipe.write_all(batch.as_bytes()),
                         )
-                        .await?;
+                        .await
+                        .map_err(|_| AsrError::Timeout)??;
                     }
                     Ok::<(), AsrError>(())
                 };
