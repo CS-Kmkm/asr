@@ -262,11 +262,41 @@ pub(super) fn negation_preserved(source: &str, output: &str, edits: FactEdits) -
 /// Japanese polite question endings, counted only where a sentence ends.
 const JA_QUESTION_ENDINGS: [&str; 4] = ["でしょうか", "ませんか", "ですか", "ますか"];
 
+/// Source sentence endings that mark a Japanese request (設定してください,
+/// 聞いておいて, 送らないで). Kept narrow on purpose: bare て/で, ほしい and
+/// って also end noun fragments (会議は月曜で), wishes and hearsay, which a
+/// cleanup may legitimately turn into statements.
+const JA_REQUEST_ENDINGS: [&str; 6] = ["ください", "下さい", "なさい", "ないで", "して", "おいて"];
+/// Endings matched by [`JA_REQUEST_ENDINGS`] that are not requests.
+const JA_NON_REQUEST_ENDINGS: [&str; 2] = ["として", "どうして"];
+/// Output sentence endings that still ask the listener to act, including
+/// polite rewrites (ご確認をお願いします, 送っていただければと思います).
+const JA_OUTPUT_REQUEST_ENDINGS: [&str; 12] = [
+    "お願いします",
+    "お願いいたします",
+    "お願い致します",
+    "お願い",
+    "いただければと思います",
+    "いただけると助かります",
+    "ほしい",
+    "ほしいです",
+    "欲しい",
+    "欲しいです",
+    "ちょうだい",
+    "て",
+];
+
 /// A sentence and whether it is a question: it ends in `?`, or in a polite
-/// Japanese question ending (ですか) without a mark.
+/// Japanese question ending (ですか) without a mark. `request` marks a
+/// source sentence ending in a Japanese request form; `asks` marks any
+/// sentence that still asks the listener to act (a request, including polite
+/// rewrites). `text` is the trimmed NFKC sentence.
 struct Sentence {
     content: Vec<char>,
     question: bool,
+    request: bool,
+    asks: bool,
+    text: String,
 }
 
 /// NFKC sentences split at 。 ! ? line breaks and at a `.` followed by
@@ -285,6 +315,10 @@ fn sentences(text: &str) -> Vec<Sentence> {
         }
         if boundary || next.is_none() {
             let trimmed = current.trim_end_matches(|c: char| c.is_whitespace() || c == '」');
+            let ending = trimmed.trim_end_matches(['、', ',', 'ね', 'よ']);
+            let request = JA_REQUEST_ENDINGS
+                .iter()
+                .any(|suffix| ending.ends_with(suffix));
             let content = trimmed
                 .chars()
                 .filter(|c| c.is_alphanumeric())
@@ -296,6 +330,15 @@ fn sentences(text: &str) -> Vec<Sentence> {
                         || JA_QUESTION_ENDINGS
                             .iter()
                             .any(|ending| trimmed.ends_with(ending)),
+                    request: request
+                        && !JA_NON_REQUEST_ENDINGS
+                            .iter()
+                            .any(|suffix| ending.ends_with(suffix)),
+                    asks: request
+                        || JA_OUTPUT_REQUEST_ENDINGS
+                            .iter()
+                            .any(|suffix| ending.ends_with(suffix)),
+                    text: trimmed.to_owned(),
                     content,
                 });
             }
@@ -363,9 +406,237 @@ pub(super) fn question_preserved(source: &str, output: &str, edits: FactEdits) -
     aligned && output.iter().filter(|sentence| sentence.question).count() >= questions.len()
 }
 
+/// Every Japanese request stays a request: each source sentence ending in a
+/// request form (設定してください) must map to an output sentence that still
+/// asks the listener to act or is a question (見ていただけますか). It maps to
+/// the most similar output sentence, or to any output sentence containing the
+/// request's last four letters, so a split such as 古いので削除して ->
+/// 古いです。削除してください。 still passes. This catches
+/// 設定してください -> 設定されています and 聞いておいて -> 聞きましょう.
+///
+/// With self-correction on, a request followed later by a repair cue or
+/// やっぱり (送信して。あ、やっぱり送信しなくていいです) may be withdrawn.
+/// A prohibition inside a sentence must also stay one (see
+/// [`prohibitions_kept`]).
+pub(super) fn request_preserved(source: &str, output: &str, edits: FactEdits) -> bool {
+    let (source_text, output_text) = (source, output);
+    let output = sentences(output);
+    let source = sentences(source);
+    let kept = |sentence: &Sentence| sentence.asks || sentence.question;
+    source.iter().enumerate().all(|(index, request)| {
+        if !request.request {
+            return true;
+        }
+        if edits.corrections
+            && source[index + 1..].iter().any(|later| {
+                find_repair_cue(&later.text).is_some() || later.text.contains("やっぱり")
+            })
+        {
+            return true;
+        }
+        let tail = &request.content[request.content.len().saturating_sub(4)..];
+        let tail_kept = output.iter().any(|sentence| {
+            kept(sentence)
+                && sentence
+                    .content
+                    .windows(tail.len())
+                    .any(|window| window == tail)
+        });
+        tail_kept
+            || output
+                .iter()
+                .map(|sentence| {
+                    (
+                        similarity(&request.content, &sentence.content),
+                        kept(sentence),
+                    )
+                })
+                .filter(|(score, _)| *score > 0.0)
+                .max_by(|left, right| left.0.total_cmp(&right.0))
+                .is_some_and(|(_, kept)| kept)
+    }) && prohibitions_kept(source_text, output_text)
+}
+
+/// A prohibition inside a sentence (本番に送らないで、あした確認して) must not
+/// become a reason (送らないので / ないんで / ないから / ないため): the negation
+/// count is unchanged, so only this exact swap is checked. Other rewrites of
+/// ないで (送らずに) and of one reason into another (ないから -> ないため)
+/// pass, and ないです / ないでしょう / ないんです are not prohibitions or
+/// reasons.
+fn prohibitions_kept(source: &str, output: &str) -> bool {
+    let source = source.nfkc().collect::<String>();
+    let output = output.nfkc().collect::<String>();
+    // Occurrences of `marker`; one ending in で must not run on into です or
+    // でしょう.
+    let count = |text: &str, marker: &str| {
+        text.match_indices(marker)
+            .filter(|(at, _)| {
+                !marker.ends_with('で') || !text[at + marker.len()..].starts_with(['す', 'し'])
+            })
+            .count()
+    };
+    let reasons = |text: &str| {
+        ["ないので", "ないんで", "ないから", "ないため"]
+            .iter()
+            .map(|reason| count(text, reason))
+            .sum::<usize>()
+    };
+    !(reasons(&output) > reasons(&source) && count(&output, "ないで") < count(&source, "ないで"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prohibition_must_not_become_a_reason() {
+        let source = "本番に送らないであした、いやあさって確認して。";
+        assert!(!prohibitions_kept(
+            source,
+            "本番に送らないのであした、いやあさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            source,
+            "本番に送らないで、あさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            source,
+            "本番に送らずに、あさって確認して。"
+        ));
+        assert!(prohibitions_kept(
+            "時間がないので後で確認します。",
+            "時間がないので、後で確認します。"
+        ));
+        for (source, output) in [
+            (
+                "時間がないですので、後で確認します。",
+                "時間がないので、後で確認します。",
+            ),
+            ("よくわからないです。", "よくわからないんです。"),
+            ("しないでしょう!", "しないので。"),
+        ] {
+            assert!(prohibitions_kept(source, output), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_prohibition_must_not_become_a_kara_or_tame_reason() {
+        let source = "本番に送らないで、あした確認して";
+        for output in [
+            "本番に送らないから、あした確認して",
+            "本番に送らないため、あした確認して",
+        ] {
+            assert!(!prohibitions_kept(source, output), "{output}");
+            assert!(!request_preserved(source, output, ALL), "{output}");
+        }
+        for (source, output) in [
+            (
+                "時間がないから、後で確認します。",
+                "時間がないため、後で確認します。",
+            ),
+            (
+                "わからないから聞いてみます。",
+                "わからないため、聞いてみます。",
+            ),
+            (
+                "時間がないため、後で確認します。",
+                "時間がないので、後で確認します。",
+            ),
+            ("送らないで、確認だけして", "送らずに、確認だけして"),
+        ] {
+            assert!(prohibitions_kept(source, output), "{source} => {output}");
+        }
+        // Only a marker ending in で can run on into です or でしょう; から and
+        // ため are counted before す or し too.
+        assert!(!prohibitions_kept(
+            "本番に送らないで、すぐ確認して",
+            "本番に送らないからすぐ確認して"
+        ));
+        assert!(prohibitions_kept(
+            "忘れないで、時間がないからすぐ送って",
+            "忘れずに、時間がないから、すぐ送ってください。"
+        ));
+    }
+
+    /// Everyday Japanese and JA/EN rewrites outside the evaluation set that
+    /// the polarity guards must accept with every switch combination.
+    #[test]
+    fn out_of_set_rewrites_keep_polarity() {
+        for (source, output) in [
+            (
+                "本番に送らないで、あした確認して。",
+                "本番に送らないで、明日確認してください。",
+            ),
+            ("まだ消さないでね", "まだ消さないでください。"),
+            (
+                "送らないで、確認だけして",
+                "送らないで、確認だけしてください。",
+            ),
+            (
+                "時間がないから、後で確認します。",
+                "時間がないため、後で確認します。",
+            ),
+            (
+                "わからないから聞いてみます。",
+                "わからないため、聞いてみます。",
+            ),
+            ("よくわからないです。", "よくわかりません。"),
+            (
+                "今日は行けないかもしれないです",
+                "今日は行けないかもしれません。",
+            ),
+            (
+                "PRはまだマージしないで",
+                "PR はまだマージしないでください。",
+            ),
+            (
+                "deploy しないで、test だけ回して",
+                "deploy せずに、test だけ回してください。",
+            ),
+            ("これ、使わないでください。", "これは使わないでください。"),
+            (
+                "会議には出ないので、議事録を送ってください",
+                "会議には出ないので、議事録を送ってください。",
+            ),
+            (
+                "忘れないでメモしておいて",
+                "忘れないでメモしておいてください。",
+            ),
+            ("slackで連絡ください", "Slack で連絡ください。"),
+            ("確認できますか", "確認できますか？"),
+            (
+                "えっと、GitHubのissue見てもらえますか",
+                "GitHub の issue を見てもらえますか？",
+            ),
+            (
+                "ビルドが通らないのでCIを見てほしい",
+                "ビルドが通らないので、CI を見てほしいです。",
+            ),
+            (
+                "this isn't ready yet, don't merge it",
+                "This isn't ready yet. Don't merge it.",
+            ),
+            (
+                "あの、締め切りって金曜で合ってますか",
+                "締め切りは金曜日で合っていますか？",
+            ),
+        ] {
+            for edits in [ALL, NONE] {
+                assert!(
+                    negation_preserved(source, output, edits),
+                    "negation: {source} => {output}"
+                );
+                assert!(
+                    question_preserved(source, output, edits),
+                    "question: {source} => {output}"
+                );
+                assert!(
+                    request_preserved(source, output, edits),
+                    "request: {source} => {output}"
+                );
+            }
+        }
+    }
 
     const ALL: FactEdits = FactEdits {
         corrections: true,
@@ -400,6 +671,72 @@ mod tests {
             "Deploy it.",
             ALL
         ));
+    }
+
+    fn r(source: &str, output: &str) -> bool {
+        request_preserved(source, output, NONE)
+    }
+
+    #[test]
+    fn a_request_must_stay_a_request() {
+        for (source, output) in [
+            (
+                "アップロードできるファイルは最大2.5GBまでで、タイムアウトは30秒に設定してください。",
+                "アップロードできるファイルは最大2.5GBまでで、タイムアウトは30秒に設定されています。",
+            ),
+            (
+                "このメールに返信して、来週の都合を聞いておいて。",
+                "このメールに返信し、来週の都合を聞いておきます。",
+            ),
+            (
+                "このメールに返信して、来週の都合を聞いておいて。",
+                "このメールに返信し、来週の都合を聞きましょう。",
+            ),
+            ("まだ送らないで", "まだ送らない。"),
+        ] {
+            assert!(!r(source, output), "{output}");
+        }
+        for (source, output) in [
+            ("設定してください。", "設定してください。"),
+            (
+                "このメールに返信して、来週の都合を聞いておいて。",
+                "このメールに返信して、来週の都合を聞いておいてください。",
+            ),
+            ("もう一度見てください。", "もう一度見ていただけますか？"),
+            ("まだ送らないでね", "まだ送らないでね。"),
+            ("確認してください。", "ご確認をお願いいたします。"),
+            ("まだ送らないで", "まだ送らないようにお願いします。"),
+            ("資料を送って", "資料を送ってほしいです。"),
+            (
+                "このファイルはもう古いバージョンのものなので削除して",
+                "このファイルはもう古いバージョンのものです。削除してください。",
+            ),
+        ] {
+            assert!(r(source, output), "{output}");
+        }
+    }
+
+    #[test]
+    fn fragments_wishes_and_hearsay_are_not_requests() {
+        for (source, output) in [
+            ("資料は来週共有します。", "資料は来週共有する。"),
+            ("締め切りは明日まで。", "締め切りは明日までです。"),
+            ("えーと、会議は来週の月曜で", "会議は来週の月曜です。"),
+            ("いま会議中で", "今会議中です。"),
+            ("新しいパソコンがほしい", "新しいパソコンが欲しい。"),
+            ("彼が明日休むって", "彼が明日休むそうです。"),
+            ("結論として", "結論としては以上です。"),
+        ] {
+            assert!(r(source, output), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_self_corrected_request_may_be_withdrawn() {
+        let source = "資料を送信して。あ、やっぱり送信しなくていいです。";
+        let output = "資料は送信しなくていいです。";
+        assert!(!r(source, output));
+        assert!(request_preserved(source, output, ALL));
     }
 
     #[test]
