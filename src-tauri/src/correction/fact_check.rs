@@ -343,13 +343,16 @@ const REPAIR_TARGET_GAP: usize = 6;
 /// final choice is protected. いや and 違う count only at the start of a
 /// sentence or after punctuation or a space (not in 使いやすい or 間違う).
 ///
-/// The target is the first kanji or katakana run starting within a few
-/// letters after that cue, and the output must contain its first two
-/// letters, so 大阪オフィス, 大阪本社 and 大阪行きます pass as 大阪のオフィス,
-/// 大阪の本社 and 大阪に行きます. Kanji numerals are left to the number check
-/// (三時じゃなくて四時 -> 4時); hiragana-only words (あさって), single
-/// letters and English cues are not checked. A target that a dictionary
-/// reading may respell is skipped.
+/// The target is the first kanji or katakana run, or ASCII token with a
+/// letter (see [`latin_repair_target`]), starting within a few letters after
+/// that cue. The output must contain the first two letters of a kanji or
+/// katakana run, so 大阪オフィス, 大阪本社 and 大阪行きます pass as
+/// 大阪のオフィス, 大阪の本社 and 大阪に行きます, and a whole ASCII token in any
+/// case, so GitLabじゃなくてgithub passes as GitHub but not as GitLab. Kanji
+/// numerals and ASCII numbers are left to the number check (三時じゃなくて
+/// 四時 -> 4時); hiragana-only words (あさって), single letters and English
+/// cues are not checked. A target that a dictionary reading may respell is
+/// skipped.
 pub(super) fn repair_targets_preserved(
     source: &str,
     output: &str,
@@ -389,10 +392,22 @@ pub(super) fn repair_targets_preserved(
         let Some((start, first)) = rest
             .char_indices()
             .take(REPAIR_TARGET_GAP + 1)
-            .find(|(_, c)| script(*c) != 0)
+            .find(|&(at, c)| script(c) != 0 || latin_repair_target(rest, at).is_some())
         else {
             return true;
         };
+        if let Some(token) = latin_repair_target(rest, start) {
+            let token = fold(token);
+            let nfkc = |text: &str| text.nfkc().collect::<String>();
+            return contains_name(&output, &token)
+                || dictionary_hints.iter().any(|term| {
+                    contains_name(&output, &fold(&nfkc(&term.surface)))
+                        && term
+                            .readings
+                            .iter()
+                            .any(|reading| contains_name(&nfkc(reading), &token))
+                });
+        }
         let target = rest[start..]
             .chars()
             .take_while(|c| script(*c) == script(first))
@@ -408,6 +423,26 @@ pub(super) fn repair_targets_preserved(
                         .any(|reading| reading.nfkc().collect::<String>().contains(&target))
             })
     })
+}
+
+/// The ASCII alphanumeric token starting at `at` in `text` (GitHub, v2,
+/// PyTorch) when it has at least two characters and one letter. Purely
+/// numeric tokens (10, 2026) and letters inside a token give `None`.
+fn latin_repair_target(text: &str, at: usize) -> Option<&str> {
+    if text[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|before| before.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let rest = &text[at..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    let token = &rest[..end];
+    let has_letter = token.bytes().any(|byte| byte.is_ascii_alphabetic());
+    (token.len() >= 2 && has_letter).then_some(token)
 }
 
 /// Editing switches that decide which source facts the output may drop.
@@ -1737,6 +1772,230 @@ mod conservative_tests {
             "GitHubに置いて",
             &terms
         ));
+    }
+
+    #[test]
+    fn a_latin_repair_target_must_survive_in_any_case() {
+        let source = "GitLabじゃなくてGitHubに置いて";
+        for output in [
+            "GitHubに置いて",
+            "githubに置いて",
+            "GitLabじゃなくてGitHubに置いて",
+        ] {
+            assert!(repair_targets_preserved(source, output, &[]), "{output}");
+        }
+        assert!(repair_targets_preserved(
+            "gitlabじゃなくてgithubに置いて",
+            "GitHubに置いて",
+            &[]
+        ));
+        // A whole token must survive: a shared prefix (Git) is not enough.
+        for output in ["GitLabに置いて", "Gitに置いて", "GitHubActionsに置いて"] {
+            assert!(!repair_targets_preserved(source, output, &[]), "{output}");
+        }
+        for (source, output) in [
+            (
+                "Teamsじゃなくて、えっとZoomでやりましょう。",
+                "Teamsでやりましょう。",
+            ),
+            (
+                "TensorFlowではなくPyTorchを使います。",
+                "TensorFlowを使います。",
+            ),
+            ("v1じゃなくてv2を入れて。", "v1を入れて。"),
+        ] {
+            assert!(!repair_targets_preserved(source, output, &[]), "{output}");
+        }
+        for (source, output) in [
+            (
+                "Teamsじゃなくて、えっとZoomでやりましょう。",
+                "Zoomでやりましょう。",
+            ),
+            (
+                "TensorFlowではなくPyTorchを使います。",
+                "pytorchを使います。",
+            ),
+            ("v1じゃなくてv2を入れて。", "V2を入れて。"),
+            // Numbers are left to the number check.
+            ("10時じゃなくて11時です。", "10時です。"),
+            ("2025年じゃなくて2026年です。", "2025年です。"),
+            // A single letter is not a target; the next word is.
+            ("Aじゃなくて B会議室です。", "B会議室です。"),
+        ] {
+            assert!(repair_targets_preserved(source, output, &[]), "{source}");
+        }
+        assert!(!repair_targets_preserved(
+            "Aじゃなくて B会議室です。",
+            "A室です。",
+            &[]
+        ));
+        // A dictionary reading may respell the target, in any case.
+        let terms = [CorrectionTerm {
+            surface: "GitHub".into(),
+            readings: vec!["Git Hub".into()],
+        }];
+        assert!(repair_targets_preserved(
+            "GitLabじゃなくてgit hubに置いて",
+            "githubに置いて",
+            &terms
+        ));
+        assert!(!repair_targets_preserved(
+            "GitLabじゃなくてgit hubに置いて",
+            "GitLabに置いて",
+            &terms
+        ));
+        let terms = [CorrectionTerm {
+            surface: "GitHub".into(),
+            readings: vec!["github".into()],
+        }];
+        assert!(repair_targets_preserved(
+            "GitLabじゃなくてGitHubに置いて",
+            "githubに置いて",
+            &terms
+        ));
+        // A hint exempts only whole words, and never through an empty surface.
+        for (surface, reading, source, output) in [
+            (
+                "GitLab",
+                "gitlab",
+                "GitLabじゃなくてGitに置いて",
+                "GitLabに置いて",
+            ),
+            ("", "github", "GitLabじゃなくてGitHub", "GitLab"),
+            ("Go", "go", "RustじゃなくてGo", "Good"),
+        ] {
+            let terms = [CorrectionTerm {
+                surface: surface.into(),
+                readings: vec![reading.into()],
+            }];
+            assert!(
+                !repair_targets_preserved(source, output, &terms),
+                "{source}"
+            );
+        }
+        // Full-width targets are compared after NFKC.
+        let source = "ＧｉｔＬａｂじゃなくてＧｉｔＨｕｂ";
+        assert!(repair_targets_preserved(source, "GitHub", &[]));
+        assert!(!repair_targets_preserved(source, "GitLab", &[]));
+        // A numeric suffix ends the token.
+        assert!(repair_targets_preserved("v1じゃなくてv2", "v2", &[]));
+        assert!(!repair_targets_preserved("v1じゃなくてv2", "v20", &[]));
+    }
+
+    /// Everyday Japanese and JA/EN cleanups outside the evaluation set that
+    /// every guard must accept in both modes.
+    #[test]
+    fn out_of_set_cleanups_are_not_rejected() {
+        let settings = Settings::default();
+        let edits = fact_edits(&settings);
+        for (source, output) in [
+            // Filler removal and polite rewrites.
+            (
+                "えっと、あしたの会議は午後からです。",
+                "明日の会議は午後からです。",
+            ),
+            ("あの、資料はもう共有しました", "資料はもう共有しました。"),
+            (
+                "その件はですね、まあ、来週までに対応します",
+                "その件は来週までに対応します。",
+            ),
+            (
+                "すみません、ちょっと遅れそうです",
+                "すみません、少し遅れそうです。",
+            ),
+            ("よろしくお願いします", "よろしくお願いいたします。"),
+            ("たぶん来週になると思う", "たぶん来週になると思います。"),
+            ("いやー、今日は暑いですね", "今日は暑いですね。"),
+            // Punctuation, spacing and sentence splitting.
+            (
+                "今日はリモートで作業します明日は出社します",
+                "今日はリモートで作業します。明日は出社します。",
+            ),
+            (
+                "GitHubのissueにコメントしておきました",
+                "GitHub の issue にコメントしておきました。",
+            ),
+            (
+                "PRをマージする前にCIが通ってるか確認してください",
+                "PR をマージする前に、CI が通っているか確認してください。",
+            ),
+            // Technical terms and casing.
+            ("slackで連絡ください", "Slackで連絡ください。"),
+            (
+                "Reactのバージョンを上げたらビルドが通らなくなりました",
+                "React のバージョンを上げたら、ビルドが通らなくなりました。",
+            ),
+            (
+                "PyTorchのv2を入れてください",
+                "PyTorch の v2 を入れてください。",
+            ),
+            (
+                "えー、APIのレスポンスが遅いので、キャッシュを入れたいです",
+                "API のレスポンスが遅いので、キャッシュを導入したいです。",
+            ),
+            (
+                "Dockerのイメージを再ビルドしてpushしておいて",
+                "Docker のイメージを再ビルドして push しておいてください。",
+            ),
+            (
+                "Next.jsのビルドが失敗してるので見てもらえますか",
+                "Next.js のビルドが失敗しているので、見てもらえますか？",
+            ),
+            ("使いやすいUIにしたいです", "使いやすい UI にしたいです。"),
+            (
+                "違うブランチにpushしちゃいました",
+                "別のブランチに push してしまいました。",
+            ),
+            // Natural repairs, resolved or kept.
+            ("金曜日、いや、木曜日に提出します", "木曜日に提出します。"),
+            (
+                "メールじゃなくてチャットで送ってください",
+                "チャットで送ってください。",
+            ),
+            ("GitLabじゃなくてGitHubに置いて", "GitHubに置いてください。"),
+            (
+                "Teamsじゃなくて、えっとZoomでやりましょう",
+                "Zoomでやりましょう。",
+            ),
+            (
+                "いや、メールじゃなくてSlackで連絡します",
+                "Slackで連絡します。",
+            ),
+            ("会議室はAじゃなくてB会議室です", "会議室はB会議室です。"),
+            // Requests, prohibitions and reasons.
+            (
+                "本番環境には絶対にデプロイしないでください",
+                "本番環境には絶対にデプロイしないでください。",
+            ),
+            (
+                "まだマージしないで、レビューが終わってからにして",
+                "まだマージしないでください。レビューが終わってからにしてください。",
+            ),
+            (
+                "忘れないでメモしておいて",
+                "忘れないでメモしておいてください。",
+            ),
+            (
+                "時間がないから、後で確認します",
+                "時間がないため、後で確認します。",
+            ),
+            (
+                "わからないから聞いてみます",
+                "わからないため、聞いてみます。",
+            ),
+            ("この設定って必要ですか", "この設定は必要ですか？"),
+        ] {
+            assert_eq!(
+                conservative_rejection(source, output, edits, &[]),
+                None,
+                "{source} => {output}"
+            );
+            assert_eq!(
+                protected_rejection(source, output, edits, &[]),
+                None,
+                "{source} => {output}"
+            );
+        }
     }
 
     #[test]
