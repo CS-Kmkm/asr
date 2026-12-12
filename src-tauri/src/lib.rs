@@ -115,7 +115,7 @@ pub(crate) fn model_identity(settings: &Settings) -> (Option<String>, String) {
                 "transformers-asr:{}",
                 custom_model.unwrap_or("qwen3-asr-0.6b")
             )),
-            "Multilingual, including Japanese. Qwen3-ASR runs with transformers on a CUDA GPU (CPU only when selected). The pinned model downloads on first load.".into(),
+            "Multilingual, including Japanese. Qwen3-ASR and Cohere Transcribe run with transformers on a CUDA GPU (CPU only when selected). The pinned model downloads on first load.".into(),
         ),
         "openai-compatible" => (
             Some(if settings.qwen_demo_streaming { "qwen-demo:unverified".into() } else { format!(

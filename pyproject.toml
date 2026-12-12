@@ -44,14 +44,16 @@ sherpa-onnx = [
     "nvidia-cuda-nvrtc-cu12==12.9.86; sys_platform == 'win32'",
     "nvidia-cudnn-cu12==9.27.0.42; sys_platform == 'win32'",
 ]
-# Native transformers ASR models on torch CUDA (Qwen3-ASR, issue #87). Its
-# transformers release conflicts with the `decision` pin and is kept apart from
-# `vibevoice` so neither existing extra changes; see [tool.uv] conflicts.
+# Native transformers ASR models on torch CUDA (Qwen3-ASR, issue #87; Cohere
+# Transcribe 2). Its transformers release conflicts with the `decision` pin and
+# is kept apart from `vibevoice` so neither existing extra changes; see
+# [tool.uv] conflicts. 5.27.0 is the first release with `cohere_asr_v2`, and it
+# requires Python 3.11+, so the extra has no transformers on Python 3.10.
 transformers-asr = [
     "accelerate>=1.13.0",
     "librosa>=0.11.0",
     "torch==2.11.0",
-    "transformers==5.15.1",
+    "transformers==5.27.0; python_version >= '3.11'",
     "truststore>=0.10",
 ]
 serve = [

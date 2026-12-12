@@ -180,8 +180,10 @@ def clean_stale_staging(folder: Path, max_age_seconds: float = 3600) -> None:
 def fetch_model(runtime: str, model: ManagedModel, backend: ProgressReporting) -> dict[str, Path]:
     """Return verified local paths of every pinned file, downloading missing ones."""
     folder = model_directory(runtime, model)
-    clean_stale_staging(folder)
     paths = {file.name: folder / file.name for file in model.files}
+    # A file in a subfolder is staged next to it, so clean every file's folder.
+    for parent in sorted({path.parent for path in paths.values()}):
+        clean_stale_staging(parent)
     missing = [file for file in model.files if not paths[file.name].exists()]
     if missing and os.environ.get("ASR_OFFLINE_ONLY") == "1":
         raise BackendError("model_not_cached", "Offline mode requires model files already cached; turn it off and explicitly load the model first")

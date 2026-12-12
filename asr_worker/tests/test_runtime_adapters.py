@@ -1,6 +1,7 @@
 """Runtime adapter lifecycle (issue #87) with fake runtimes: no network, no GPU."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -400,11 +401,15 @@ class SherpaOnnxTests(RuntimeAdapterTestCase):
 
 
 class TransformersAsrTests(RuntimeAdapterTestCase):
-    def fake_modules(self, cuda: bool) -> dict[str, Any]:
+    def fake_modules(self, cuda: bool, bf16: bool = True) -> dict[str, Any]:
         torch = types.ModuleType("torch")
         torch.__version__ = "2.11.0+test"
-        torch.float32, torch.bfloat16 = "float32", "bfloat16"
-        torch.cuda = types.SimpleNamespace(is_available=lambda: cuda, get_device_name=lambda device: "Fake GPU")
+        torch.float32, torch.bfloat16, torch.float16 = "float32", "bfloat16", "float16"
+        torch.cuda = types.SimpleNamespace(
+            is_available=lambda: cuda,
+            is_bf16_supported=lambda: bf16,
+            get_device_name=lambda device: "Fake GPU",
+        )
         transformers = types.ModuleType("transformers")
         transformers.__version__ = "5.15.1"
         transformers.AutoProcessor = object
@@ -420,6 +425,56 @@ class TransformersAsrTests(RuntimeAdapterTestCase):
                     backend._open(tr.QWEN3_ASR_0_6B, {"config.json": self.root / "config.json"})
                 self.assertEqual(caught.exception.code, "gpu_unsupported")
                 self.assertIsNone(backend.network)
+
+    def test_from_pretrained_never_kernelizes_from_the_hub(self):
+        modules = self.fake_modules(cuda=False)
+        calls: list[dict[str, Any]] = []
+
+        class Network:
+            @staticmethod
+            def from_pretrained(folder: str, **kwargs: Any) -> Any:
+                calls.append(kwargs)
+                raise RuntimeError("stop after from_pretrained")
+
+        class Processor:
+            @staticmethod
+            def from_pretrained(folder: str, **kwargs: Any) -> None:
+                return None
+
+        modules["transformers"].AutoProcessor = Processor
+        modules["transformers"].Qwen3ASRForConditionalGeneration = Network
+        modules["transformers"].CohereAsrV2ForConditionalGeneration = Network
+        os.environ["ASR_DEVICE"] = "cpu"
+        for model in (tr.QWEN3_ASR_0_6B, tr.COHERE_TRANSCRIBE_2):
+            with self.subTest(model=model.id), patch.dict(sys.modules, modules), self.assertRaises(RuntimeError):
+                tr.TransformersAsrBackend()._open(model, {"config.json": self.root / "config.json"})
+        self.assertEqual(len(calls), 2)
+        for kwargs in calls:
+            self.assertIs(kwargs["use_kernels"], False)
+            self.assertIs(kwargs["local_files_only"], True)
+
+    def test_cuda_falls_back_to_float16_when_bf16_unsupported(self):
+        for bf16, expected_dtype in [(True, "bfloat16"), (False, "float16")]:
+            modules = self.fake_modules(cuda=True, bf16=bf16)
+            seen_dtypes: list[Any] = []
+
+            class Network:
+                @staticmethod
+                def from_pretrained(folder: str, **kwargs: Any) -> Any:
+                    seen_dtypes.append(kwargs["dtype"])
+                    raise RuntimeError("stop after from_pretrained")
+
+            class Processor:
+                @staticmethod
+                def from_pretrained(folder: str, **kwargs: Any) -> None:
+                    return None
+
+            modules["transformers"].AutoProcessor = Processor
+            modules["transformers"].CohereAsrV2ForConditionalGeneration = Network
+            os.environ["ASR_DEVICE"] = "cuda"
+            with self.subTest(bf16=bf16), patch.dict(sys.modules, modules), self.assertRaises(RuntimeError):
+                tr.TransformersAsrBackend()._open(tr.COHERE_TRANSCRIBE_2, {"config.json": self.root / "config.json"})
+            self.assertEqual(seen_dtypes, [expected_dtype])
 
     def test_load_failure_unloads_and_maps_gpu_oom(self):
         self.publish(tr.QWEN3_ASR_0_6B, "transformers-asr", {})  # folder only
@@ -464,6 +519,188 @@ class TransformersAsrTests(RuntimeAdapterTestCase):
         # Qwen3-ASR is multilingual: other languages are passed through.
         backend.transcribe(audio, None, "en-US")
         self.assertEqual(calls[1][1], "en")
+
+
+class CohereTranscribeTests(RuntimeAdapterTestCase):
+    def cohere_backend(self, model: ra.ManagedModel = tr.COHERE_TRANSCRIBE_2) -> tr.TransformersAsrBackend:
+        os.environ["ASR_MODEL_ID"] = model.id
+        backend = tr.TransformersAsrBackend()
+        backend.model, backend.kind, backend.device = model, "cohere_asr_v2", "cuda"
+        return backend
+
+    def test_both_models_are_pinned_with_the_alignment_tokenizer_subfolder(self):
+        for model in (tr.COHERE_TRANSCRIBE_2, tr.COHERE_TRANSCRIBE_2_NANO):
+            with self.subTest(model=model.id):
+                self.assertIs(tr.MODELS[model.id], model)
+                self.assertEqual(model.kind, "cohere_asr_v2")
+                self.assertFalse(model.japanese_only)
+                names = [file.name for file in model.files]
+                self.assertIn("alignment_tokenizer/tokenizer.json", names)
+                self.assertNotIn("fp8_scales.safetensors", names)
+                self.assertEqual(len(model.revision), 40)
+        self.assertEqual(tr.TransformersAsrBackend.default_model, "qwen3-asr-0.6b")
+
+    def test_cached_files_in_a_subfolder_verify_without_network(self):
+        content = {"config.json": b"{}", "alignment_tokenizer/tokenizer.json": b"[]"}
+        model = ra.ManagedModel(
+            id="sub", display_name="Sub", repo="example/sub", revision="1" * 40,
+            files=tuple(pinned(name, data) for name, data in content.items()),
+            license="Apache-2.0", japanese_only=False, kind="cohere_asr_v2",
+        )
+        folder = ra.model_directory("transformers-asr", model)
+        (folder / "alignment_tokenizer").mkdir(parents=True)
+        for name, data in content.items():
+            (folder / name).write_bytes(data)
+        # An interrupted download of a subfolder file leaves its staging there.
+        stale = folder / "alignment_tokenizer" / ".download-1-abcdefgh"
+        stale.write_bytes(b"partial")
+        os.utime(stale, (0, 0))
+        with self.no_network():
+            paths = ra.fetch_model("transformers-asr", model, FakeAdapter())
+        self.assertEqual(paths["alignment_tokenizer/tokenizer.json"], folder / "alignment_tokenizer" / "tokenizer.json")
+        self.assertEqual(paths["config.json"].parent, folder)
+        self.assertFalse(stale.exists())
+
+    def test_an_older_transformers_without_cohere_reports_the_extra(self):
+        os.environ["ASR_MODEL_ID"] = tr.COHERE_TRANSCRIBE_2_NANO.id
+        transformers = types.ModuleType("transformers")
+        transformers.AutoProcessor = object
+        transformers.Qwen3ASRForConditionalGeneration = object  # no Cohere class
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        backend = tr.TransformersAsrBackend()
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}), self.no_network(), \
+                self.assertRaises(BackendError) as caught:
+            backend.load("bf16")
+        self.assertEqual(caught.exception.code, "backend_unavailable")
+        self.assertIn("uv sync --extra transformers-asr", caught.exception.message)
+        self.assertIn("too old", caught.exception.message)
+        self.assertNotIn("missing Python module", caught.exception.message)
+        # Qwen models do not need the Cohere class.
+        os.environ["ASR_MODEL_ID"] = tr.QWEN3_ASR_0_6B.id
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+            tr.TransformersAsrBackend()._import_runtime()
+
+    def test_unsupported_language_is_rejected_and_the_dictionary_is_not_a_prompt(self):
+        backend = self.cohere_backend()
+        calls: list[tuple] = []
+        backend._generate = lambda samples, language, prompt, max_new_tokens: calls.append((language, prompt)) or "こんにちは"
+        audio = write_wav(self.root / "a.wav", np.zeros(16_000, dtype=np.float32))
+        with self.assertRaises(BackendError) as caught:
+            backend.transcribe(audio, None, "ru-RU")
+        self.assertEqual(caught.exception.code, "language_unsupported")
+        self.assertEqual(calls, [])
+        text, _ = backend.transcribe(audio, "固有名詞", "ja-JP")
+        self.assertEqual(text, "こんにちは")
+        backend.transcribe(audio, "固有名詞", None)  # automatic language detection
+        self.assertEqual(calls, [("ja", None), (None, None)])
+
+    def test_long_audio_is_decoded_in_sequential_chunks_and_joined_without_spaces(self):
+        backend = self.cohere_backend()
+        lengths: list[float] = []
+
+        def generate(samples: Any, language: str | None, prompt: str | None, max_new_tokens: int) -> str:
+            lengths.append(len(samples) / 16_000)
+            return f"文{len(lengths)}。"
+
+        backend._generate = generate
+        audio = write_wav(self.root / "long.wav", np.full(16_000 * 70, 0.1, dtype=np.float32))
+        text, segments = backend.transcribe(audio, None, "ja-JP")
+        self.assertGreaterEqual(len(lengths), 3)
+        self.assertTrue(all(length <= tr.COHERE_CHUNK_SECONDS for length in lengths))
+        self.assertAlmostEqual(sum(lengths), 70.0, places=3)
+        self.assertEqual(text, "".join(f"文{index}。" for index in range(1, len(lengths) + 1)))
+        self.assertEqual(segments[0]["start"], 0.0)
+        self.assertAlmostEqual(segments[-1]["end"], 70.0, places=2)
+        for before, after in zip(segments, segments[1:]):
+            self.assertEqual(before["end"], after["start"])
+
+    def cohere_generate_fixture(self, output: np.ndarray) -> tuple[tr.TransformersAsrBackend, dict[str, Any]]:
+        backend = self.cohere_backend()
+        seen: dict[str, Any] = {}
+
+        class Inputs(dict):
+            def to(self, device: Any, dtype: Any = None) -> "Inputs":
+                seen["to"] = (device, dtype)
+                return self
+
+        class Processor:
+            def apply_transcription_request(self, samples: Any, language: str | None) -> Inputs:
+                seen["language"] = language
+                return Inputs(decoder_input_ids=np.zeros((1, 6), dtype=np.int64), audio_chunk_index=[(0, None)])
+
+            def decode(self, token_ids: Any, skip_special_tokens: bool, audio_chunk_index: Any) -> list[str]:
+                seen["decode"] = (token_ids.shape, skip_special_tokens, audio_chunk_index)
+                return [" こんにちは "]
+
+        class Network:
+            device, dtype = "cuda:0", "bfloat16"
+            generation_config = types.SimpleNamespace(eos_token_id=3, pad_token_id=2)
+
+            def generate(self, **kwargs: Any) -> np.ndarray:
+                seen["generate"] = kwargs
+                return output
+
+        backend.processor, backend.network = Processor(), Network()
+        fake_torch = types.ModuleType("torch")
+        fake_torch.inference_mode = lambda: contextlib.nullcontext()
+        fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        patcher = patch.dict(sys.modules, {"torch": fake_torch})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return backend, seen
+
+    def test_generation_passes_the_language_and_decodes_the_whole_output(self):
+        output = np.array([[1, 1, 1, 1, 1, 1, 50, 51, 3, 2]])
+        backend, seen = self.cohere_generate_fixture(output)
+        self.assertEqual(backend._generate(np.zeros(16_000, dtype=np.float32), "ja", "ignored", 4), "こんにちは")
+        self.assertEqual(seen["language"], "ja")
+        self.assertEqual(seen["to"], ("cuda:0", "bfloat16"))
+        self.assertEqual(seen["generate"]["max_new_tokens"], 4)
+        self.assertEqual((seen["generate"]["do_sample"], seen["generate"]["num_beams"]), (False, 1))
+        self.assertIn("audio_chunk_index", seen["generate"])
+        # decode sees the prompt too: it reads the language token from it.
+        self.assertEqual(seen["decode"], ((1, 10), True, [(0, None)]))
+
+    def test_a_cut_off_transcript_is_reported(self):
+        cut_off = np.array([[1, 1, 1, 1, 1, 1, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]])
+        backend, _ = self.cohere_generate_fixture(cut_off)
+        with self.assertRaises(BackendError) as caught:
+            backend._generate(np.zeros(16_000, dtype=np.float32), "ja", None, 10)
+        self.assertEqual(caught.exception.code, "transcript_truncated")
+        # Ending in end-of-sequence exactly at the limit is complete.
+        complete = cut_off.copy()
+        complete[0, -1] = 3
+        backend, _ = self.cohere_generate_fixture(complete)
+        self.assertEqual(backend._generate(np.zeros(16_000, dtype=np.float32), "ja", None, 10), "こんにちは")
+
+    def test_cancel_stopping_criteria_is_reused_across_chunks_and_cleared_on_close(self):
+        output = np.array([[1, 1, 1, 1, 1, 1, 50, 3]])
+        backend, seen = self.cohere_generate_fixture(output)
+        backend.cancel_requested = lambda: False
+        passed_criteria: list[Any] = []
+        orig_generate = backend.network.generate
+
+        def tracking_generate(**kwargs: Any) -> np.ndarray:
+            passed_criteria.append(kwargs.get("stopping_criteria"))
+            return orig_generate(**kwargs)
+
+        backend.network.generate = tracking_generate
+        created: list[object] = []
+
+        def fake_criteria(owner: Any) -> object:
+            token = object()
+            created.append(token)
+            return token
+
+        audio = write_wav(self.root / "long-cancel.wav", np.full(16_000 * 70, 0.1, dtype=np.float32))
+        with patch.object(tr, "_cancel_stopping_criteria", side_effect=fake_criteria):
+            backend.transcribe(audio, None, "ja-JP")
+        self.assertEqual(len(created), 1)
+        self.assertGreaterEqual(len(passed_criteria), 3)
+        self.assertTrue(all(item is created[0] for item in passed_criteria))
+        backend._close()
+        self.assertIsNone(backend._cancel_criteria)
 
 
 class SharedCatalogRuntimeTests(IsolatedWorkerTestCase):

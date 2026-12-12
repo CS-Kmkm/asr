@@ -325,7 +325,18 @@ mod tests {
                     assert!(!source.files.is_empty());
                     for file in &source.files {
                         assert!(hex64(&file.sha256), "{}", file.file);
-                        assert!(!file.file.contains(['/', '\\']) && file.size_bytes > 0);
+                        // A file may sit in a subfolder of the pinned revision
+                        // (Cohere's alignment_tokenizer/), but never outside it.
+                        assert!(
+                            !file.file.contains('\\')
+                                && file
+                                    .file
+                                    .split('/')
+                                    .all(|part| !part.is_empty() && part != "." && part != ".."),
+                            "{}",
+                            file.file
+                        );
+                        assert!(file.size_bytes > 0);
                     }
                     assert_eq!(
                         source.size_bytes,

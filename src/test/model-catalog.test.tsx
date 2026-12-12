@@ -16,7 +16,7 @@ vi.mock("../api", async (importOriginal) => ({
 
 const gpu: GpuDiagnostics = { status: "unavailable", adapterName: null, driverVersion: null, memoryTotalMb: null, recommendation: "", speechCppSupported: true };
 const options = [{ value: "faster-whisper", label: "Whisper model" }, { value: "speech-cpp", label: "Japanese models (Vulkan)" },
-  { value: "sherpa-onnx", label: "ONNX Runtime models (CUDA / CPU)" }, { value: "transformers-asr", label: "Qwen3-ASR (transformers, CUDA)" }] as const;
+  { value: "sherpa-onnx", label: "ONNX Runtime models (CUDA / CPU)" }, { value: "transformers-asr", label: "Qwen3-ASR / Cohere Transcribe (transformers, CUDA)" }] as const;
 const haasPresent: ManagedModelCache = { modelId: "haas-ja-v1.0", state: "present", sizeBytes: 656381472, expectedBytes: 656381472 };
 const parakeetMissing: ManagedModelCache = { modelId: "parakeet-tdt_ctc-0.6b-ja", state: "missing", sizeBytes: null, expectedBytes: 661012416 };
 

@@ -31,7 +31,7 @@ function pinnedModelId(backend: AsrBackend, modelId: string) {
 }
 const pinnedModelDetails: Partial<Record<AsrBackend, MessageKey>> = {
   "sherpa-onnx": "ReazonSpeech: Apache-2.0, Japanese batch. Nemotron: OpenMDW-1.1, multilingual streaming (experimental). Streaming is enabled separately in Input settings.",
-  "transformers-asr": "Qwen3-ASR 0.6B / 1.7B: Apache-2.0. Dictionary words are passed to the model as context.",
+  "transformers-asr": "Qwen3-ASR 0.6B / 1.7B and Cohere Transcribe 2 / Nano: Apache-2.0. Qwen takes dictionary words as context; Cohere uses them only after recognition.",
 };
 const japaneseModelDetails: Partial<Record<string, MessageKey>> = {
   "haas-ja-v1.0": "Japanese only. Haas had the fewest errors on long Japanese clips in a 12-clip CPU comparison.",
@@ -174,7 +174,7 @@ export function ModelsPage({
       : t("Japanese only. Vulkan encoder and CPU decoder; Q8_0. Downloads about 690 MB on first load."),
     "sherpa-onnx": !japaneseLocaleSupported ? t("Japanese speech models require Japanese or automatic speech language. Select Japanese in Settings or switch to faster-whisper.")
       : t("ONNX Runtime on CUDA or CPU. ReazonSpeech: Japanese batch, about 615 MB. Nemotron: multilingual streaming, about 682 MB. Downloads on first load."),
-    "transformers-asr": t("Multilingual, including Japanese. Qwen3-ASR on a CUDA GPU; CPU only when selected. Downloads 1.6 GB (0.6B) or 4.1 GB (1.7B) on first load."),
+    "transformers-asr": t("Multilingual, including Japanese. Qwen3-ASR or Cohere Transcribe on a CUDA GPU; CPU only when selected. Downloads 1.6 GB (Qwen 0.6B), 4.1 GB (Qwen 1.7B), 0.9 GB (Cohere Nano) or 4.3 GB (Cohere 2B) on first load."),
   };
   const decisionConflict = settings.automaticVoiceMode && decisionConflictsWithAsr(backend, device);
   const selectedValue = additionalModelId && !pinned

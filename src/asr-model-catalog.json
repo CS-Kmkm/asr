@@ -15,9 +15,9 @@
       "platform": "windows-x64 (CPU wheel elsewhere)"
     },
     "transformers-asr": {
-      "version": "5.15.1",
-      "package": "transformers==5.15.1, torch==2.11.0+cu130",
-      "source": "https://pypi.org/project/transformers/5.15.1/",
+      "version": "5.27.0",
+      "package": "transformers==5.27.0, torch==2.11.0+cu130",
+      "source": "https://pypi.org/project/transformers/5.27.0/",
       "platform": "CUDA GPU (CPU only when selected)"
     }
   },
@@ -471,6 +471,176 @@
             "file": "tokenizer_config.json",
             "sha256": "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11",
             "sizeBytes": 998
+          }
+        ]
+      },
+      "weightFormat": "bfloat16 (CUDA) / float32 (CPU)",
+      "memory": null,
+      "issue": null
+    },
+    {
+      "id": "transformers-asr:cohere-transcribe-2.0",
+      "backend": "transformers-asr",
+      "modelId": "cohere-transcribe-2.0",
+      "aliases": [],
+      "displayName": "Cohere Transcribe 2 (transformers)",
+      "availability": "available",
+      "languageScope": "multilingual",
+      "inference": [
+        "batch",
+        "chunked"
+      ],
+      "devices": [
+        "cuda",
+        "cpu"
+      ],
+      "decoderOnCpu": false,
+      "vocabulary": "post_dictionary_only",
+      "wordTimestamps": false,
+      "cancellation": "between_tokens",
+      "sampleRateHz": 16000,
+      "license": "Apache-2.0",
+      "source": {
+        "repo": "CohereLabs/cohere-transcribe-2.0",
+        "revision": "48365bd792a8542f8a833ee468c261106a9dc80d",
+        "file": null,
+        "sha256": null,
+        "sizeBytes": 4298293756,
+        "files": [
+          {
+            "file": "config.json",
+            "sha256": "ef82fbeab78cb16d616784ca68a0b718c1fefde75bb22de1703fb7a9fa006a68",
+            "sizeBytes": 1938
+          },
+          {
+            "file": "generation_config.json",
+            "sha256": "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4",
+            "sizeBytes": 250
+          },
+          {
+            "file": "model.safetensors",
+            "sha256": "fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30",
+            "sizeBytes": 4294823566
+          },
+          {
+            "file": "processor_config.json",
+            "sha256": "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+            "sizeBytes": 1187
+          },
+          {
+            "file": "chat_template.jinja",
+            "sha256": "54a355aeca36937a3152140f93316847497717c68bdcbd534ec0db154812746c",
+            "sizeBytes": 1921
+          },
+          {
+            "file": "special_tokens_map.json",
+            "sha256": "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf",
+            "sizeBytes": 4086
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            "sizeBytes": 1816684
+          },
+          {
+            "file": "tokenizer_config.json",
+            "sha256": "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
+            "sizeBytes": 4238
+          },
+          {
+            "file": "alignment_tokenizer/tokenizer.json",
+            "sha256": "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+            "sizeBytes": 1639617
+          },
+          {
+            "file": "alignment_tokenizer/tokenizer_config.json",
+            "sha256": "0c661b8af99274bf302673793b8e85ae90050d330a8be42cf121f61c64c75f68",
+            "sizeBytes": 269
+          }
+        ]
+      },
+      "weightFormat": "bfloat16 (CUDA) / float32 (CPU)",
+      "memory": null,
+      "issue": null
+    },
+    {
+      "id": "transformers-asr:cohere-transcribe-2.0-nano",
+      "backend": "transformers-asr",
+      "modelId": "cohere-transcribe-2.0-nano",
+      "aliases": [],
+      "displayName": "Cohere Transcribe 2 Nano (transformers)",
+      "availability": "available",
+      "languageScope": "multilingual",
+      "inference": [
+        "batch",
+        "chunked"
+      ],
+      "devices": [
+        "cuda",
+        "cpu"
+      ],
+      "decoderOnCpu": false,
+      "vocabulary": "post_dictionary_only",
+      "wordTimestamps": false,
+      "cancellation": "between_tokens",
+      "sampleRateHz": 16000,
+      "license": "Apache-2.0",
+      "source": {
+        "repo": "CohereLabs/cohere-transcribe-2.0-nano",
+        "revision": "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+        "file": null,
+        "sha256": null,
+        "sizeBytes": 915617602,
+        "files": [
+          {
+            "file": "config.json",
+            "sha256": "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+            "sizeBytes": 1936
+          },
+          {
+            "file": "generation_config.json",
+            "sha256": "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4",
+            "sizeBytes": 250
+          },
+          {
+            "file": "model.safetensors",
+            "sha256": "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
+            "sizeBytes": 912147414
+          },
+          {
+            "file": "processor_config.json",
+            "sha256": "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+            "sizeBytes": 1187
+          },
+          {
+            "file": "chat_template.jinja",
+            "sha256": "54a355aeca36937a3152140f93316847497717c68bdcbd534ec0db154812746c",
+            "sizeBytes": 1921
+          },
+          {
+            "file": "special_tokens_map.json",
+            "sha256": "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf",
+            "sizeBytes": 4086
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            "sizeBytes": 1816684
+          },
+          {
+            "file": "tokenizer_config.json",
+            "sha256": "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
+            "sizeBytes": 4238
+          },
+          {
+            "file": "alignment_tokenizer/tokenizer.json",
+            "sha256": "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+            "sizeBytes": 1639617
+          },
+          {
+            "file": "alignment_tokenizer/tokenizer_config.json",
+            "sha256": "0c661b8af99274bf302673793b8e85ae90050d330a8be42cf121f61c64c75f68",
+            "sizeBytes": 269
           }
         ]
       },

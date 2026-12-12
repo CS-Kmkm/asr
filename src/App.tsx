@@ -82,7 +82,7 @@ const asrBackendOptions: Array<{ value: AsrBackend; label: MessageKey }> = [
   { value: "openai-compatible", label: "OpenAI-compatible API" },
   { value: "speech-cpp", label: "Japanese models (Vulkan)" },
   { value: "sherpa-onnx", label: "ONNX Runtime models (CUDA / CPU)" },
-  { value: "transformers-asr", label: "Qwen3-ASR (transformers, CUDA)" },
+  { value: "transformers-asr", label: "Qwen3-ASR / Cohere Transcribe (transformers, CUDA)" },
 ];
 
 type Page =

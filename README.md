@@ -301,14 +301,19 @@ JSONLワーカーでは `--backend speech-cpp` と、`ASR_MODEL_ID=haas-ja-v1.0`
 ### sherpa-onnx / transformers-asr (runtime adapters, Windows native)
 
 モデル画面の「ONNX Runtime モデル（CUDA / CPU）」はReazonSpeech k2 v2（日本語専用、Apache-2.0）を、
-「Qwen3-ASR（transformers・CUDA）」はQwen3-ASR 0.6B／1.7B（多言語、Apache-2.0）を使います。
+「Qwen3-ASR／Cohere Transcribe（transformers・CUDA）」はQwen3-ASR 0.6B／1.7B、
+またはCohere Transcribe 2（2B）／Nano（約0.45B）（いずれも多言語、Apache-2.0）を使います。
 アプリがバックエンドごとの追加依存（`uv sync --extra sherpa-onnx` / `--extra transformers-asr`）を準備し、
 「モデルを読み込む」を押したときだけ、固定revision・SHA256のファイルを
-`%LOCALAPPDATA%/LocalVoice/models` に取得します（約615 MB / 約1.6 GB（0.6B）・約4.1 GB（1.7B））。
+`%LOCALAPPDATA%/LocalVoice/models` に取得します（約615 MB / Qwen 約1.6 GB（0.6B）・約4.1 GB（1.7B）/
+Cohere 約0.9 GB（Nano）・約4.3 GB（2B））。
 WSL・Docker・NeMoは使いません。音声認識デバイスでCPU／CUDAを選べます。
 sherpa-onnxはCUDA実行プロバイダーが実際に動いたと確認できた場合だけCUDAと表示し、
-自動選択では確認できなければCPUで読み込みます。Qwen3-ASRはCUDAが必要で、CPUは明示した場合だけです。
-`transformers-asr` は `decision`・`vibevoice` と同時に入れられません（transformersの版が異なるため）。
+自動選択では確認できなければCPUで読み込みます。transformers-asrのモデルはCUDAが必要で、CPUは明示した場合だけです。
+Cohere Transcribeは14言語（日本語・英語・中国語・韓国語など）に対応し、それ以外の認識言語はエラーになります。
+文脈プロンプトを持たないため、辞書は認識後の補正にだけ使います。長い録音は30秒以下に分けて順に認識します。
+`transformers-asr`（transformers 5.27.0、Python 3.11以上）は `decision`・`vibevoice` と同時に入れられません
+（transformersの版が異なるため）。
 音声モードの自動判定（判断モデル）は、`transformers-asr`、およびCPU以外のデバイスの `sherpa-onnx` とは
 同じワーカーで動かせないため、設定でこの組合せを拒否します（sherpa-onnxは音声認識デバイスにCPUを選べば併用できます）。
 実機の計測と制限は[タスク契約](docs/tasks/issue-87-runtime-adapters.md)を参照してください。
