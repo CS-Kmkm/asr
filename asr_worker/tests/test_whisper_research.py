@@ -262,8 +262,8 @@ class ModuleATests(unittest.TestCase):
         # levels[((20 - 1) * 15) // 100] = levels[2]
         self.assertAlmostEqual(wdr.percentile_noise_floor(samples, RATE), 0.003, places=7)
         self.assertAlmostEqual(wdr.snr_capped_gain(0.01, 0.0002), 8.0, places=5)
-        self.assertEqual(wdr.snr_capped_gain(0.001, 0.0002), 16.0)
-        self.assertAlmostEqual(wdr.snr_capped_gain(0.01, 0.001), 4.5, places=5)
+        self.assertAlmostEqual(wdr.snr_capped_gain(0.001, 0.0002), 14.0, places=5)
+        self.assertAlmostEqual(wdr.snr_capped_gain(0.01, 0.001), 2.8, places=5)
         self.assertEqual(wdr.snr_capped_gain(0.00005, 0.0002), 1.0)
         self.assertEqual(wdr.snr_capped_gain(1.0, 0.0002), 0.5)
         # Speech-level "noise" removes the boost (unity gain) rather than crushing the speech.
@@ -289,7 +289,7 @@ class ModuleATests(unittest.TestCase):
         self.assertEqual(module_a["estimated_noise_floor"], f32(0.0002))
         self.assertGreater(module_a["applied_agc_gain"], 4.0)
         self.assertLessEqual(module_a["applied_agc_gain"], 16.0)
-        self.assertLessEqual(module_a["estimated_noise_floor"] * module_a["applied_agc_gain"], 0.0045)
+        self.assertLessEqual(module_a["estimated_noise_floor"] * module_a["applied_agc_gain"], 0.0028 + 1e-6)
         self.assertGreater(module_a["output_rms"], normal["output_rms"])
         self.assertTrue(module_a["vad_passed"] and normal["vad_passed"])
 
@@ -304,7 +304,7 @@ class ModuleATests(unittest.TestCase):
         self.assertGreater(floor, 0.0005)
         self.assertLess(gain, 16.0)
         self.assertLessEqual(floor * gain, 0.0045 * (1 + 1e-6))
-        self.assertAlmostEqual(floor * gain, 0.0045, places=6)
+        self.assertAlmostEqual(floor * gain, 0.0028, places=6)
 
     def test_stationary_room_noise_stays_rejected(self) -> None:
         room = noise(1.0, 0.002, seed=11)

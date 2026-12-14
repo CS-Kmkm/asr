@@ -94,7 +94,7 @@ _C = {name: f32(value) for name, value in {
     "0.000_1": 0.0001, "0.000_2": 0.0002, "0.000_5": 0.0005, "0.01": 0.01, "0.05": 0.05, "0.08": 0.08,
     "0.1": 0.1, "0.18": 0.18, "0.2": 0.2, "0.35": 0.35, "0.45": 0.45, "0.55": 0.55, "0.65": 0.65,
     "0.7": 0.7, "0.95": 0.95, "0.97": 0.97, "1.6": 1.6, "2.2": 2.2, "2.8": 2.8, "0.0018": 0.0018,
-    "0.0032": 0.0032, "0.0045": 0.0045, "1e-6": 1e-6, "1e-9": 1e-9, "pi": math.pi,
+    "0.0028": 0.0028, "0.0032": 0.0032, "0.0045": 0.0045, "1e-6": 1e-6, "1e-9": 1e-9, "pi": math.pi,
 }.items()}
 
 TARGET_SAMPLE_RATE = 24_000  # src-tauri/src/audio.rs TARGET_SAMPLE_RATE
@@ -435,7 +435,7 @@ MODULE_A_NS_STRENGTH = 1.6
 MODULE_A_NS_MINIMUM_GAIN = 0.70
 MODULE_A_TARGET_RMS = 0.08
 MODULE_A_MAX_GAIN = 16.0
-MODULE_A_MAX_BOOSTED_NOISE_RMS = 0.0045
+MODULE_A_MAX_BOOSTED_NOISE_RMS = 0.0028
 
 
 def percentile_noise_floor(samples: Sequence[float], sample_rate: int, frame_duration_ms: int = 20,
@@ -451,12 +451,13 @@ def percentile_noise_floor(samples: Sequence[float], sample_rate: int, frame_dur
 def snr_capped_gain(measured_rms: float, noise_floor: float, *, exact_f32: bool = True) -> float:
     """Extended AGC (target 0.08, gain range [0.5, 16x]).
 
-    The ``noise_floor * gain <= 0.0045`` cap only restricts amplification (gain >= 1.0), so
-    continuous loud speech without silence is never attenuated below the [0.5, 1.0] range.
+    The ``noise_floor * gain <= 0.0028`` cap (strictly below Module B's 0.0045
+    full-band VAD threshold) only restricts amplification (gain >= 1.0), so
+    continuous loud speech without silence is never attenuated below [0.5, 1.0].
     """
     r = f32 if exact_f32 else _identity
-    c = _C if exact_f32 else {"0.0045": 0.0045, "1e-9": 1e-9, "0.08": 0.08, "0.000_1": 0.0001}
-    effective_max_gain = min(MODULE_A_MAX_GAIN, max(1.0, r(c["0.0045"] / max(noise_floor, c["1e-9"]))))
+    c = _C if exact_f32 else {"0.0028": 0.0028, "1e-9": 1e-9, "0.08": 0.08, "0.000_1": 0.0001}
+    effective_max_gain = min(MODULE_A_MAX_GAIN, max(1.0, r(c["0.0028"] / max(noise_floor, c["1e-9"]))))
     if measured_rms > c["0.000_1"]:
         return min(max(r(c["0.08"] / measured_rms), 0.5), effective_max_gain)
     return 1.0
