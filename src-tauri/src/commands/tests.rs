@@ -1819,6 +1819,70 @@ fn capture_rate_matches_the_local_decoder() {
 }
 
 #[test]
+fn quiet_mode_selects_the_quiet_whisper_processing_profile() {
+    let normal = capture_config(&Settings::default());
+    assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
+    let settings = Settings {
+        quiet_mode: true,
+        ..Settings::default()
+    };
+    let quiet = capture_config(&settings);
+    assert_eq!(
+        quiet.processing_profile,
+        AudioProcessingProfile::QuietWhisper
+    );
+    // Only the processing profile differs; device and enhancement are kept.
+    assert_eq!(quiet.enhancement, normal.enhancement);
+    assert_eq!(quiet.target_sample_rate, normal.target_sample_rate);
+    assert!(!quiet.prepares_like(&normal));
+}
+
+#[test]
+fn quiet_mode_patches_merge_without_restarting_or_blocking_the_worker() {
+    let previous = Settings::default();
+    let patch = serde_json::json!({ "quietMode": true });
+    let next = apply_settings_patch(&previous, patch.as_object().unwrap().clone()).unwrap();
+    assert!(next.quiet_mode);
+    assert_eq!(
+        Settings {
+            quiet_mode: false,
+            ..next.clone()
+        },
+        previous
+    );
+    let back = serde_json::json!({ "quietMode": false });
+    assert!(
+        !apply_settings_patch(&next, back.as_object().unwrap().clone())
+            .unwrap()
+            .quiet_mode
+    );
+    for invalid in [
+        serde_json::json!({ "quietMode": 1 }),
+        serde_json::json!({ "quietMode": "yes" }),
+        serde_json::json!({ "quietMode": null }),
+    ] {
+        assert!(apply_settings_patch(&previous, invalid.as_object().unwrap().clone()).is_err());
+    }
+    for (from, to) in [(&previous, &next), (&next, &previous)] {
+        assert!(!worker_configuration_changed(from, to));
+        assert!(!decision_configuration_changed(from, to));
+        assert!(!speech_model_changed(from, to));
+        assert_eq!(
+            worker_command_for_settings(from),
+            worker_command_for_settings(to)
+        );
+        for phase in [
+            PipelinePhase::Idle,
+            PipelinePhase::Starting,
+            PipelinePhase::Recording,
+            PipelinePhase::Processing,
+        ] {
+            assert!(reject_model_change_while_busy(from, to, phase).is_ok());
+        }
+    }
+}
+
+#[test]
 fn a_fallback_recording_names_the_default_microphone() {
     assert_eq!(
         recording_message(PipelineMode::Dictate, false),

@@ -17,6 +17,7 @@ use dsp::resample_linear_owned;
 pub(crate) use dsp::StreamingResampler;
 #[cfg(test)]
 pub use dsp::{interleaved_to_mono, resample_linear};
+pub(crate) use vad::DualFeatureVad;
 #[cfg(test)]
 pub use vad::VoiceActivityDetector;
 pub use vad::{EnergyVad, EnergyVadConfig, VadAnalysis};
@@ -138,6 +139,8 @@ pub struct CaptureConfig {
     /// to be handed to the caller for explicitly requested History retry.
     pub retain_interrupted_audio: bool,
     pub(crate) crash_spool: Option<spool::Policy>,
+    /// Enhancement and speech-detection profile of the prepared audio.
+    pub processing_profile: AudioProcessingProfile,
 }
 
 impl Default for CaptureConfig {
@@ -153,6 +156,7 @@ impl Default for CaptureConfig {
             artifact_directory: None,
             retain_interrupted_audio: false,
             crash_spool: None,
+            processing_profile: AudioProcessingProfile::Normal,
         }
     }
 }
@@ -165,6 +169,7 @@ impl CaptureConfig {
             && self.minimum_duration == other.minimum_duration
             && self.vad == other.vad
             && self.enhancement == other.enhancement
+            && self.processing_profile == other.processing_profile
     }
 }
 
@@ -174,6 +179,17 @@ pub enum NoiseSuppressionLevel {
     Low,
     Medium,
     High,
+}
+
+/// How prepared audio is enhanced and screened for speech.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioProcessingProfile {
+    /// VAD-silent median noise floor, gain up to 4x, and the energy VAD.
+    #[default]
+    Normal,
+    /// Opt-in quiet/whisper profile: percentile noise floor, gentle noise
+    /// suppression, SNR-capped gain up to 16x, and `DualFeatureVad`.
+    QuietWhisper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -294,6 +310,7 @@ pub struct AudioProbe {
     input_sample_rate: u32,
     enhancement: AudioEnhancementConfig,
     vad: EnergyVadConfig,
+    processing_profile: AudioProcessingProfile,
 }
 
 impl AudioProbe {
@@ -303,10 +320,19 @@ impl AudioProbe {
 
     /// Time after the last `frame`-long tail frame whose raw level means it
     /// will be voice after enhancement, judging voice as a processed RMS of
-    /// `voice_ratio` x the VAD threshold. `None` when no tail frame is
-    /// certainly voice; quiet raw audio may still be voice once enhanced.
+    /// `voice_ratio` x the profile's full-band VAD threshold. `None` when no
+    /// tail frame is certainly voice; quiet raw audio may still be voice
+    /// once enhanced.
     pub(crate) fn quiet_after_voice(&self, frame: Duration, voice_ratio: f32) -> Option<Duration> {
-        let floor = dsp::raw_voice_floor(self.enhancement, voice_ratio * self.vad.rms_threshold);
+        let voice_rms = match self.processing_profile {
+            AudioProcessingProfile::Normal => self.vad.rms_threshold,
+            AudioProcessingProfile::QuietWhisper => DualFeatureVad::FULLBAND_RMS,
+        };
+        let floor = dsp::raw_voice_floor_for_profile(
+            self.processing_profile,
+            self.enhancement,
+            voice_ratio * voice_rms,
+        );
         let frame_len = duration_to_samples(frame, self.input_sample_rate).max(1);
         let frames = self.tail.len().div_ceil(frame_len);
         (0..frames).rev().find_map(|index| {
@@ -325,6 +351,7 @@ impl AudioProbe {
             input_sample_rate: TARGET_SAMPLE_RATE,
             enhancement: config.enhancement,
             vad: config.vad,
+            processing_profile: config.processing_profile,
         }
     }
 }
@@ -1160,6 +1187,7 @@ impl AudioCapture for CpalAudioCapture {
             input_sample_rate: rate,
             enhancement: active.config.enhancement,
             vad: active.config.vad,
+            processing_profile: active.config.processing_profile,
         }))
     }
 
@@ -1375,13 +1403,27 @@ fn prepare_samples(
         });
     }
 
-    dsp::enhance_audio_with_vad(
+    dsp::enhance_audio_for_profile(
         &mut samples,
         config.target_sample_rate,
+        config.processing_profile,
         config.enhancement,
         config.vad,
     );
     Ok(PreparedAudio { samples, config })
+}
+
+/// Speech detection and the whole-recording meter of prepared audio, with
+/// the detector of `config`'s processing profile.
+fn analyze_prepared(samples: &[f32], config: &CaptureConfig) -> (VadAnalysis, LevelMeter) {
+    match config.processing_profile {
+        AudioProcessingProfile::Normal => {
+            EnergyVad::new(config.vad).analyze_with_meter(samples, config.target_sample_rate)
+        }
+        AudioProcessingProfile::QuietWhisper => {
+            DualFeatureVad::default().analyze_with_meter(samples, config.target_sample_rate)
+        }
+    }
 }
 
 fn write_prepared_audio(
@@ -1403,8 +1445,7 @@ fn write_prepared_audio(
         });
     }
 
-    let (vad, levels) =
-        EnergyVad::new(config.vad).analyze_with_meter(&samples, config.target_sample_rate);
+    let (vad, levels) = analyze_prepared(&samples, config);
     if !vad.contains_voice && !recoverable {
         return Err(AudioError::NoVoiceDetected);
     }
@@ -2540,10 +2581,9 @@ mod tests {
         assert!(matches!(error, AudioError::NoVoiceDetected));
     }
 
-    #[test]
-    fn energy_gate_rejects_quiet_speech_and_stationary_noise() {
-        let rate = TARGET_SAMPLE_RATE;
-        let config = CaptureConfig::default();
+    /// Two seconds each of stationary noise, quiet speech and mains hum, all
+    /// far below the energy gate.
+    fn quiet_test_signals(rate: u32) -> [(&'static str, Vec<f32>); 3] {
         let mut seed = 94u32;
         let noise: Vec<f32> = (0..rate * 2)
             .map(|_| {
@@ -2561,11 +2601,25 @@ mod tests {
         let hum: Vec<f32> = (0..rate * 2)
             .map(|i| (i as f32 / rate as f32 * std::f32::consts::TAU * 60.0).sin() * 0.001)
             .collect();
-        for (name, samples) in [
+        [
             ("noise", noise),
             ("quiet speech", quiet_speech),
             ("hum", hum),
-        ] {
+        ]
+    }
+
+    fn quiet_whisper_config() -> CaptureConfig {
+        CaptureConfig {
+            processing_profile: AudioProcessingProfile::QuietWhisper,
+            ..CaptureConfig::default()
+        }
+    }
+
+    #[test]
+    fn energy_gate_rejects_quiet_speech_and_stationary_noise() {
+        let rate = TARGET_SAMPLE_RATE;
+        let config = CaptureConfig::default();
+        for (name, samples) in quiet_test_signals(rate) {
             assert!(
                 matches!(
                     finalize_samples(samples, rate, &config, false),
@@ -2574,6 +2628,117 @@ mod tests {
                 "{name} is rejected by the energy gate",
             );
         }
+    }
+
+    #[test]
+    fn quiet_whisper_profile_rescues_quiet_speech_but_not_stationary_noise() {
+        let rate = TARGET_SAMPLE_RATE;
+        let directory = tempfile::tempdir().unwrap();
+        let config = CaptureConfig {
+            artifact_directory: Some(directory.path().to_owned()),
+            ..quiet_whisper_config()
+        };
+        for (name, samples) in quiet_test_signals(rate) {
+            let result = finalize_samples(samples, rate, &config, false);
+            if name == "quiet speech" {
+                let artifact = result.expect("quiet speech passes the whisper-aware gate");
+                assert!(artifact.vad.contains_voice);
+                assert!(!artifact.retry_only);
+                assert_eq!(artifact.sample_count, rate as usize * 2);
+                artifact.remove().unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(AudioError::NoVoiceDetected)),
+                    "{name} is rejected by the whisper-aware gate",
+                );
+            }
+        }
+        let silent = CaptureConfig {
+            minimum_duration: Duration::from_millis(10),
+            ..config.clone()
+        };
+        assert!(matches!(
+            finalize_samples(vec![0.0; 4_800], rate, &silent, false),
+            Err(AudioError::NoVoiceDetected)
+        ));
+        assert!(matches!(
+            finalize_samples(vec![0.5; 2_399], rate, &config, false),
+            Err(AudioError::TooShort { .. })
+        ));
+    }
+
+    #[test]
+    fn processing_profile_is_part_of_how_audio_is_prepared() {
+        let normal = CaptureConfig::default();
+        assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
+        assert_eq!(
+            AudioProcessingProfile::default(),
+            AudioProcessingProfile::Normal
+        );
+        let quiet = quiet_whisper_config();
+        assert!(normal.prepares_like(&normal.clone()));
+        assert!(quiet.prepares_like(&quiet.clone()));
+        assert!(!normal.prepares_like(&quiet));
+        assert!(!quiet.prepares_like(&normal));
+    }
+
+    #[test]
+    fn quiet_whisper_probe_finds_voice_the_normal_floor_misses() {
+        let rate = TARGET_SAMPLE_RATE as f32;
+        // 0.5 s of a 0.01 RMS tone, then 0.3 s of silence.
+        let mut tail: Vec<f32> = (0..12_000)
+            .map(|i| (i as f32 * std::f32::consts::TAU * 300.0 / rate).sin() * 0.01 * 2f32.sqrt())
+            .collect();
+        tail.extend(vec![0.0; 7_200]);
+        let frame = Duration::from_millis(20);
+        let window = Duration::from_millis(800);
+        let normal = AudioProbe::for_test(window, tail.clone(), &CaptureConfig::default());
+        assert_eq!(normal.quiet_after_voice(frame, 0.2), None);
+        let quiet = AudioProbe::for_test(window, tail, &quiet_whisper_config());
+        assert_eq!(
+            quiet.quiet_after_voice(frame, 0.2),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    #[test]
+    fn quiet_whisper_keeps_disconnect_precedence_and_interrupted_retry_audio() {
+        let directory = tempfile::tempdir().unwrap();
+        let hum = quiet_test_signals(TARGET_SAMPLE_RATE)[2].1.clone();
+        let failing = |samples: Vec<f32>, stream_error: Option<&str>, retain: bool| {
+            let shared = Arc::new(Mutex::new(SharedCapture {
+                samples,
+                recording: true,
+                stream_error: stream_error.map(str::to_owned),
+                ..SharedCapture::default()
+            }));
+            let mut capture = recording_capture(&shared, directory.path());
+            let config = &mut capture.active.as_mut().unwrap().config;
+            config.processing_profile = AudioProcessingProfile::QuietWhisper;
+            config.retain_interrupted_audio = retain;
+            capture.finish(false)
+        };
+        // Without a stream failure, audio without voice is simply rejected.
+        assert!(matches!(
+            failing(vec![0.0; 24_000], None, true),
+            Err(AudioError::NoVoiceDetected)
+        ));
+        // A disconnect turns the rejection into the stream failure.
+        assert!(matches!(
+            failing(hum.clone(), Some("device disconnected"), false),
+            Err(AudioError::StreamFailure(message))
+                if message == AudioError::NoVoiceDetected.to_string()
+        ));
+        assert!(matches!(
+            failing(Vec::new(), Some("device disconnected"), true),
+            Err(AudioError::StreamFailure(message)) if message == "device disconnected"
+        ));
+        // Interrupted audio kept for History retry stays retry-only.
+        let artifact = failing(hum, Some("device disconnected"), true).unwrap();
+        assert!(artifact.retry_only);
+        assert!(!artifact.vad.contains_voice);
+        assert_eq!(artifact.warning.as_deref(), Some("device disconnected"));
+        artifact.remove().unwrap();
     }
 
     #[test]
