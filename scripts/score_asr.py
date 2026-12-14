@@ -48,6 +48,15 @@ Human-readable markdown by default; ``--json`` for machine consumption. Bench
 mode reports per-file rows plus an overall aggregate (micro-averaged over the
 pooled edit distances / lengths).
 
+Manifest mode also separates speech items (nonempty reference) from
+non-speech items: aggregate CER/WER pool only nonempty references whenever any
+exist, ``speech`` reports VAD false rejections, empty outputs, end-to-end CER
+and CER over VAD-passed items, ``nonspeech`` reports VAD passes and
+hallucinations, and ``retention`` reports number-span and Japanese negation
+surface retention. With ``--baseline`` and per-item rows on both sides,
+``paired`` compares speech items by id with seeded paired bootstrap 95% CIs
+over utterances and, when items carry speakers, over speaker clusters.
+
 Self test
 ---------
 ``python scripts/score_asr.py --self-test`` runs built-in known cases (exact
@@ -64,8 +73,11 @@ import hashlib
 import json
 import math
 import os
+import random
+import re
 import sys
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -385,8 +397,8 @@ def load_terms(path: Path) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Bench file scoring
 # --------------------------------------------------------------------------- #
-def _iter_bench_samples(bench: dict[str, Any]) -> Iterable[tuple[str, str, str]]:
-    """Yield (section, audio, text) for every transcription sample.
+def _iter_bench_records(bench: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    """Yield (section, sample) for every transcription sample object.
 
     Reads the structure produced by ``bench_asr.py``: top-level ``warm`` and
     ``cold`` objects each carry a ``samples`` list of {audio, text, ...}.
@@ -398,7 +410,13 @@ def _iter_bench_samples(bench: dict[str, Any]) -> Iterable[tuple[str, str, str]]
         for sample in block.get("samples", []) or []:
             if not isinstance(sample, dict):
                 continue
-            yield section, str(sample.get("audio", "")), str(sample.get("text", ""))
+            yield section, sample
+
+
+def _iter_bench_samples(bench: dict[str, Any]) -> Iterable[tuple[str, str, str]]:
+    """Yield (section, audio, text) for every transcription sample."""
+    for section, sample in _iter_bench_records(bench):
+        yield section, str(sample.get("audio", "")), str(sample.get("text", ""))
 
 
 def score_bench(bench: dict[str, Any], refs: dict[str, str], opts: Options) -> dict[str, Any]:
@@ -483,6 +501,45 @@ def score_bench(bench: dict[str, Any], refs: dict[str, str], opts: Options) -> d
     }
 
 
+# Front-end telemetry bench_asr.py --front-end records on each sample.
+FRONT_END_ROW_FIELDS = ("vad_passed", "vad_rejected", "voiced_ms", "dsp_ms", "applied_agc_gain")
+# Paired bootstrap: fixed resample count and seed so reruns give identical CIs.
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 20261214
+# Digit spans as in scripts/eval_correction.py.
+_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+# Japanese negation surface forms, longest first so ません does not split ませんでした.
+_NEGATION = re.compile(r"ませんでした|ません|なかった|ではない|じゃない|ない")
+
+
+def number_spans(text: str) -> list[str]:
+    """NFKC digit spans with trailing separators and thousands commas removed.
+
+    Unlike eval_correction.py, a thousands group may be followed directly by a
+    word character, so 1,000円 and 1000円 give the same span.
+    """
+    values = []
+    for match in _NUMBER.finditer(unicodedata.normalize("NFKC", text)):
+        value = match.group(0).rstrip(".,:")
+        values.append(re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", value))
+    return values
+
+
+def negation_markers(text: str) -> list[str]:
+    """Japanese negation surface markers after NFKC and whitespace removal."""
+    return _NEGATION.findall("".join(unicodedata.normalize("NFKC", text).split()))
+
+
+def retention_counts(reference: str, hypothesis: str) -> dict[str, int]:
+    """Multiset hits of reference number spans and negation markers in the hypothesis."""
+    out: dict[str, int] = {}
+    for name, extract in (("number", number_spans), ("negation", negation_markers)):
+        ref = Counter(extract(reference))
+        out[f"{name}_hits"] = sum((ref & Counter(extract(hypothesis))).values())
+        out[f"{name}_total"] = sum(ref.values())
+    return out
+
+
 def _manifest_metrics(reference: str, hypothesis: str, language: str, opts: Options) -> dict[str, Any]:
     ref = unicodedata.normalize("NFC", reference).strip()
     hyp = unicodedata.normalize("NFC", hypothesis).strip()
@@ -511,9 +568,14 @@ def _aggregate_manifest(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 if metric == "wer":
                     metrics["wer_reason"] = JA_WER_REASON if rows else "no scored items"
                 continue
-            errors = sum(item["errors"] for item in included)
-            length = sum(item["ref_len"] for item in included)
+            # Empty references (non-speech) would add hallucinated characters
+            # with no reference length; they are reported under "nonspeech".
+            pooled = [item for item in included if item["ref_len"] > 0] or included
+            errors = sum(item["errors"] for item in pooled)
+            length = sum(item["ref_len"] for item in pooled)
             metrics[metric] = {"errors": errors, "ref_len": length, metric: _rate(errors, length, hyp_len=errors)}
+            if len(pooled) < len(included):
+                metrics[metric]["empty_reference_files"] = len(included) - len(pooled)
             if metric == "wer":
                 metrics["wer_files"] = len(included)
         terms = [row[policy]["terms"] for row in rows if "terms" in row[policy]]
@@ -522,7 +584,73 @@ def _aggregate_manifest(rows: list[dict[str, Any]]) -> dict[str, Any]:
             total = sum(item["terms_in_ref"] for item in terms)
             metrics["terms"] = {"terms_hit": hits, "terms_in_ref": total, "recall": hits / total if total else None}
         aggregate[policy] = metrics
+    aggregate.update(_speech_summaries(rows))
     return aggregate
+
+
+def _is_speech(row: dict[str, Any]) -> bool:
+    """Nonempty manifest reference; rows without the flag fall back to the normalized length."""
+    if isinstance(row.get("is_speech"), bool):
+        return row["is_speech"]
+    return row["normalized"]["cer"]["ref_len"] > 0
+
+
+def _hallucinated(row: dict[str, Any]) -> bool:
+    """Any raw or normalized hypothesis text on a non-speech row."""
+    hypothesis = row.get("hypothesis")
+    if isinstance(hypothesis, str):
+        return bool(unicodedata.normalize("NFC", hypothesis).strip())
+    # Without the text, an empty reference makes every hypothesis character an error.
+    return any(row[policy]["cer"]["ref_len"] == 0 and row[policy]["cer"]["errors"] > 0
+               for policy in ("raw", "normalized"))
+
+
+def _share(count: int, total: int) -> float | None:
+    return count / total if total else None
+
+
+def _speech_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Speech VAD/CER, non-speech hallucination and retention summaries for ``rows``."""
+    speech = [row for row in rows if _is_speech(row)]
+    nonspeech = [row for row in rows if not _is_speech(row)]
+    passed = [row for row in speech if row.get("vad_rejected") is not True]
+    rejected = len(speech) - len(passed)
+    empty = sum(1 for row in speech if isinstance(row.get("hypothesis"), str) and not row["hypothesis"].strip())
+
+    def micro_cer(selected: list[dict[str, Any]]) -> float | None:
+        length = sum(row["normalized"]["cer"]["ref_len"] for row in selected)
+        return sum(row["normalized"]["cer"]["errors"] for row in selected) / length if length else None
+
+    nonspeech_passed = sum(1 for row in nonspeech if row.get("vad_rejected") is not True)
+    hallucinated = sum(1 for row in nonspeech if _hallucinated(row))
+    totals = Counter()
+    for row in speech:
+        retention = row.get("retention")
+        if isinstance(retention, dict):
+            totals.update({key: value for key, value in retention.items() if type(value) is int})
+    return {
+        "speech": {
+            "speech_item_count": len(speech),
+            "vad_pass_count": len(passed), "vad_pass_rate": _share(len(passed), len(speech)),
+            "false_rejection_count": rejected, "false_rejection_rate": _share(rejected, len(speech)),
+            "empty_output_count": empty, "empty_output_rate": _share(empty, len(speech)),
+            "e2e_cer": micro_cer(speech),
+            "conditional_passed_cer": micro_cer(passed),
+        },
+        "nonspeech": {
+            "nonspeech_item_count": len(nonspeech),
+            "nonspeech_vad_pass_count": nonspeech_passed,
+            "nonspeech_vad_pass_rate": _share(nonspeech_passed, len(nonspeech)),
+            "nonspeech_hallucination_count": hallucinated,
+            "nonspeech_hallucination_rate": _share(hallucinated, len(nonspeech)),
+        },
+        "retention": {
+            "number_span_retention": _share(totals["number_hits"], totals["number_total"]),
+            "number_hits": totals["number_hits"], "number_total": totals["number_total"],
+            "negation_retention": _share(totals["negation_hits"], totals["negation_total"]),
+            "negation_hits": totals["negation_hits"], "negation_total": totals["negation_total"],
+        },
+    }
 
 
 def score_manifest(bench: dict[str, Any], manifest: dict[str, Any], path: Path, opts: Options) -> dict[str, Any]:
@@ -533,9 +661,9 @@ def score_manifest(bench: dict[str, Any], manifest: dict[str, Any], path: Path, 
     refs = {Path(item["audio_path"]).name: item["reference"] for item in manifest["items"]}
     matched = score_bench(bench, refs, opts)
     by_audio = {row["audio"]: row for row in matched["rows"]}
-    texts: dict[str, str] = {}
-    for _, audio, text in _iter_bench_samples(bench):
-        texts.setdefault(Path(audio).name, text)
+    first: dict[str, dict[str, Any]] = {}
+    for _, sample in _iter_bench_records(bench):
+        first.setdefault(Path(str(sample.get("audio", ""))).name, sample)
     rows: list[dict[str, Any]] = []
     missing: list[str] = []
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -544,11 +672,21 @@ def score_manifest(bench: dict[str, Any], manifest: dict[str, Any], path: Path, 
         if audio not in by_audio:
             missing.append(item["id"])
             continue
+        sample = first[audio]
+        hypothesis = str(sample.get("text", ""))
+        is_speech = bool(item["reference"].strip())
         row = {
             "id": item["id"], "audio": audio, "source": item["source"], "language": item["language"],
+            **({"speaker": item["speaker"]} if item.get("speaker") is not None else {}),
+            "is_speech": is_speech, "hypothesis": hypothesis,
             "n_samples": by_audio[audio]["n_samples"],
-            **_manifest_metrics(item["reference"], texts[audio], item["language"], opts),
+            **_manifest_metrics(item["reference"], hypothesis, item["language"], opts),
         }
+        row.update({field: sample[field] for field in FRONT_END_ROW_FIELDS if field in sample})
+        if isinstance(sample.get("segment_metrics"), dict):
+            row["segment_metrics"] = sample["segment_metrics"]
+        if is_speech:
+            row["retention"] = retention_counts(item["reference"], hypothesis)
         rows.append(row)
         groups.setdefault((item["source"], item["language"]), []).append(row)
     warnings: list[str] = []
@@ -658,6 +796,127 @@ def _validate_baseline(baseline: dict[str, Any], mode: str) -> None:
     missing = baseline.get("missing_items", [] if mode == "bench" else None)
     if not isinstance(missing, list) or any(not isinstance(item, str) for item in missing):
         fail("missing_items")
+    # Per-item rows are optional (older score JSONs); when present they feed the paired comparison.
+    rows = baseline.get("rows")
+    if mode != "manifest" or rows is None:
+        return
+    if not isinstance(rows, list):
+        fail("rows")
+    ids: set[str] = set()
+    for index, row in enumerate(rows):
+        name = f"rows[{index}]"
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            fail(name + ".id")
+        if row["id"] in ids:
+            fail(name + " (duplicate id)")
+        ids.add(row["id"])
+        normalized = row.get("normalized")
+        if not isinstance(normalized, dict) or not isinstance(normalized.get("cer"), dict):
+            fail(name + ".normalized.cer")
+        for key in ("errors", "ref_len"):
+            count(normalized["cer"].get(key), f"{name}.normalized.cer.{key}")
+
+
+# A paired unit is (current errors, current ref_len, current rejections,
+# baseline errors, baseline ref_len, baseline rejections, item count): one
+# utterance, or the column sums of a speaker's utterances.
+def _pooled(units: list[tuple[int, ...]]) -> tuple[float | None, float | None, float | None, float | None]:
+    """(current CER, baseline CER, current FRR, baseline FRR), micro-averaged over ``units``."""
+    ce, cl, cr, be, bl, br, n = (sum(column) for column in zip(*units)) if units else (0,) * 7
+    return (ce / cl if cl else None, be / bl if bl else None, cr / n if n else None, br / n if n else None)
+
+
+def _paired_deltas(units: list[tuple[int, ...]]) -> tuple[float | None, float | None]:
+    """(normalized CER delta, false-rejection-rate delta), current minus baseline."""
+    current_cer, baseline_cer, current_frr, baseline_frr = _pooled(units)
+    cer = current_cer - baseline_cer if current_cer is not None and baseline_cer is not None else None
+    frr = current_frr - baseline_frr if current_frr is not None and baseline_frr is not None else None
+    return cer, frr
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    """Linear interpolation between closest ranks."""
+    ordered = sorted(values)
+    rank = (len(ordered) - 1) * fraction
+    low = int(rank)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def paired_bootstrap(units: list[tuple[int, ...]]) -> dict[str, Any]:
+    """95% CIs of both deltas from resampling ``units`` with replacement (fixed B and seed)."""
+    rng = random.Random(BOOTSTRAP_SEED)
+    samples: dict[str, list[float]] = {"normalized_cer_delta": [], "false_rejection_rate_delta": []}
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        for name, value in zip(samples, _paired_deltas(rng.choices(units, k=len(units)))):
+            if value is not None:
+                samples[name].append(value)
+    return {name: {"ci_low": _percentile(values, 0.025) if values else None,
+                   "ci_high": _percentile(values, 0.975) if values else None,
+                   "b": BOOTSTRAP_RESAMPLES, "seed": BOOTSTRAP_SEED}
+            for name, values in samples.items()}
+
+
+def _paired_summary(units: list[tuple[int, ...]]) -> dict[str, Any]:
+    current_cer, baseline_cer, current_frr, baseline_frr = _pooled(units)
+    cer, frr = _paired_deltas(units)
+    return {"baseline_normalized_cer": baseline_cer, "current_normalized_cer": current_cer, "normalized_cer_delta": cer,
+            "baseline_false_rejection_rate": baseline_frr, "current_false_rejection_rate": current_frr,
+            "false_rejection_rate_delta": frr}
+
+
+def _direction_counts(deltas: list[float | None], key: str) -> dict[str, int]:
+    """Lower CER is an improvement; ``key`` formats each direction's field name."""
+    return {key.format("improved"): sum(1 for d in deltas if d is not None and d < 0),
+            key.format("worsened"): sum(1 for d in deltas if d is not None and d > 0),
+            key.format("unchanged"): sum(1 for d in deltas if d is None or d == 0)}
+
+
+def compare_paired(current_rows: list[dict[str, Any]], baseline_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pair speech items by id; utterance and speaker-cluster deltas with bootstrap CIs."""
+    def speech(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {row["id"]: row for row in rows
+                if row.get("is_speech") is True or row["normalized"]["cer"]["ref_len"] > 0}
+
+    current, previous = speech(current_rows), speech(baseline_rows)
+    units: list[tuple[int, ...]] = []
+    changes: list[float] = []
+    speakers: dict[str, list[tuple[int, ...]]] = {}
+    for item_id in sorted(current.keys() & previous.keys()):
+        now, before = current[item_id], previous[item_id]
+        a, b = now["normalized"]["cer"], before["normalized"]["cer"]
+        unit = (a["errors"], a["ref_len"], int(now.get("vad_rejected") is True),
+                b["errors"], b["ref_len"], int(before.get("vad_rejected") is True), 1)
+        units.append(unit)
+        changes.append(_rate(a["errors"], a["ref_len"], hyp_len=a["errors"])
+                       - _rate(b["errors"], b["ref_len"], hyp_len=b["errors"]))
+        speaker = now.get("speaker") if now.get("speaker") is not None else before.get("speaker")
+        if speaker is not None:
+            speakers.setdefault(str(speaker), []).append(unit)
+    utterance = {
+        "paired_count": len(units),
+        "current_only_count": len(current.keys() - previous.keys()),
+        "baseline_only_count": len(previous.keys() - current.keys()),
+        **_direction_counts(changes, "{}_count"),
+        **_paired_summary(units),
+        "mean_per_utterance_cer_delta": sum(changes) / len(changes) if changes else None,
+        "bootstrap": paired_bootstrap(units) if units else None,
+    }
+    paired: dict[str, Any] = {"utterance": utterance}
+    if speakers:
+        names = sorted(speakers)
+        clusters = [tuple(sum(column) for column in zip(*speakers[name])) for name in names]
+        per_speaker = {name: {"paired_count": cluster[6], **_paired_summary([cluster])}
+                       for name, cluster in zip(names, clusters)}
+        paired["speaker"] = {
+            "speaker_count": len(clusters),
+            "unattributed_count": len(units) - sum(cluster[6] for cluster in clusters),
+            **_direction_counts([s["normalized_cer_delta"] for s in per_speaker.values()], "{}_speakers"),
+            **_paired_summary(clusters),
+            "per_speaker": per_speaker,
+            "bootstrap": paired_bootstrap(clusters),
+        }
+    return paired
 
 
 def compare_baseline(result: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
@@ -709,7 +968,7 @@ def compare_baseline(result: dict[str, Any], baseline: dict[str, Any]) -> dict[s
                 "manifest.name", "scoring_manifest.name", "scored_item_count", "missing_item_count"]
     ordered = sorted(current.keys() | previous.keys(), key=lambda key: (priority.index(key) if key in priority else len(priority), key))
     machine_local = {"worker_cmd", "audio", "manifest.path", "scoring_manifest.path"}
-    return {
+    comparison: dict[str, Any] = {
         "overall": overall, "groups": groups,
         "differing_conditions": [{"condition": key, "baseline": previous.get(key), "current": current.get(key)}
                                  for key in ordered
@@ -717,6 +976,9 @@ def compare_baseline(result: dict[str, Any], baseline: dict[str, Any]) -> dict[s
         "informational": [{"key": key, "baseline": previous.get(key), "current": current.get(key)}
                           for key in ordered if key in machine_local and current.get(key) != previous.get(key)],
     }
+    if result.get("mode") == "manifest" and isinstance(result.get("rows"), list) and isinstance(baseline.get("rows"), list):
+        comparison["paired"] = compare_paired(result["rows"], baseline["rows"])
+    return comparison
 
 
 def write_score_csv(result: dict[str, Any], path: Path) -> None:
@@ -883,6 +1145,27 @@ def render_manifest_markdown(result: dict[str, Any]) -> str:
         if result[field]:
             lines.append(f"- {field}: " + ", ".join(result[field]))
     lines.extend(f"- WARNING: {warning}" for warning in result.get("warnings", []))
+    if "speech" in result["overall"]:
+        lines.extend(["", "## Speech, non-speech and retention", "",
+                      "| scope | speech items | VAD pass (%) | false rejection (%) | empty output (%) | end-to-end CER (%)"
+                      " | VAD-passed CER (%) | number retention (%) | negation retention (%) | non-speech items"
+                      " | non-speech VAD pass (%) | hallucination (%) |",
+                      "|---|" + "---:|" * 11])
+        for label, entry in [("**overall**", result["overall"])] + [
+                (f"{g['source']} / {g['language']}", g) for g in result["groups"]]:
+            speech, nonspeech, kept = entry["speech"], entry["nonspeech"], entry["retention"]
+            cells = [
+                str(speech["speech_item_count"]), _pct(speech["vad_pass_rate"]), _pct(speech["false_rejection_rate"]),
+                _pct(speech["empty_output_rate"]), _pct(speech["e2e_cer"]), _pct(speech["conditional_passed_cer"]),
+                f"{_pct(kept['number_span_retention'])} ({kept['number_hits']}/{kept['number_total']})",
+                f"{_pct(kept['negation_retention'])} ({kept['negation_hits']}/{kept['negation_total']})",
+                str(nonspeech["nonspeech_item_count"]), _pct(nonspeech["nonspeech_vad_pass_rate"]),
+                _pct(nonspeech["nonspeech_hallucination_rate"]),
+            ]
+            lines.append(f"| {label.replace('|', '/')} | " + " | ".join(cells) + " |")
+        lines.extend(["", "- Speech items have a nonempty reference; CER/WER above pool only those whenever any exist.",
+                      "- End-to-end CER counts VAD-rejected speech as empty output; VAD-passed CER excludes it.",
+                      "- Hallucination: any hypothesis text on a non-speech item."])
     streaming = result.get("streaming")
     if streaming:
         lines.extend(["", "## Real-time streaming (source start to local event receipt)", "",
@@ -911,6 +1194,33 @@ def render_baseline_markdown(comparison: dict[str, Any]) -> str:
         lines.append("- none")
     for item in informational:
         lines.append(f"- `{item['key']}`: `{item['baseline']}` -> `{item['current']}`")
+    paired = comparison.get("paired")
+    if paired:
+        lines.extend(["", "### Paired speech items (current minus baseline, percentage points)", ""])
+
+        def ci(summary: dict[str, Any], metric: str) -> str:
+            bootstrap = (summary.get("bootstrap") or {}).get(metric)
+            if not bootstrap or bootstrap["ci_low"] is None:
+                return ""
+            return (f" (95% CI {_pct(bootstrap['ci_low'])} to {_pct(bootstrap['ci_high'])},"
+                    f" B={bootstrap['b']}, seed={bootstrap['seed']})")
+
+        utterance = paired["utterance"]
+        lines.append(f"- utterances: {utterance['paired_count']} paired; improved {utterance['improved_count']},"
+                     f" worsened {utterance['worsened_count']}, unchanged {utterance['unchanged_count']};"
+                     f" unpaired current {utterance['current_only_count']}, baseline {utterance['baseline_only_count']}")
+        speaker = paired.get("speaker")
+        if speaker:
+            lines.append(f"- speakers: {speaker['speaker_count']}; improved {speaker['improved_speakers']},"
+                         f" worsened {speaker['worsened_speakers']}, unchanged {speaker['unchanged_speakers']};"
+                         f" items without speaker {speaker['unattributed_count']}")
+        for label, summary in [("utterance bootstrap", utterance)] + ([("speaker cluster bootstrap", speaker)] if speaker else []):
+            lines.append(f"- {label}: normalized CER {_pct(summary['normalized_cer_delta'])}"
+                         + ci(summary, "normalized_cer_delta")
+                         + f"; false rejection {_pct(summary['false_rejection_rate_delta'])}"
+                         + ci(summary, "false_rejection_rate_delta"))
+        if utterance["mean_per_utterance_cer_delta"] is not None:
+            lines.append(f"- mean per-utterance CER delta: {_pct(utterance['mean_per_utterance_cer_delta'])}")
     return "\n".join(lines)
 
 

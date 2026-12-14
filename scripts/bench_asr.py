@@ -19,6 +19,11 @@ renders it and ``language`` is the speech locale, both null when unset.
 live-preview load before warm requests; ``--request-shape legacy`` keeps the
 request earlier runs sent.
 
+``--front-end PROFILE`` processes every input with a research profile of
+``scripts/whisper_dsp_research.py`` (``normal`` is the app's exact DSP/VAD)
+and skips the worker for items its VAD rejects; ``--worker-env KEY=VALUE``
+passes explicit ``ASR_*`` worker settings and records them.
+
 Only the Python standard library is used so the harness runs anywhere the
 worker runs, including the offline WSL2 dev box using the ``mock`` backend.
 
@@ -50,6 +55,7 @@ import io
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -75,6 +81,26 @@ STDERR_TAIL_LINES = 200
 SMOKE_SAMPLE_RATE = 24_000
 SMOKE_SECONDS = 3.0
 SMOKE_FREQ_HZ = 440.0
+
+# Research front ends (scripts/whisper_dsp_research.py PROFILES); "none" sends
+# the input audio unchanged.
+FRONT_ENDS = [
+    "none", "normal", "ablation_a_agc", "ablation_b_vad", "quiet_whisper",
+    "quiet_whisper_tilt_lowboost", "quiet_whisper_preemph",
+]
+# Telemetry each front-end sample record carries.
+FRONT_END_FIELDS = (
+    "vad_passed", "vad_rejected", "voiced_ms", "dsp_ms", "applied_agc_gain",
+    "input_rms", "output_rms", "estimated_noise_floor",
+)
+# commands.rs capture_config: these backends get 16 kHz audio, others 24 kHz.
+SIXTEEN_KHZ_BACKENDS = {"faster-whisper", "speech-cpp", "sherpa-onnx", "transformers-asr"}
+
+# --worker-env accepts explicit worker settings only, never credentials, and
+# not the variables other options already set explicitly.
+WORKER_ENV_NAME = re.compile(r"ASR_[A-Z0-9_]+")
+WORKER_ENV_FORBIDDEN = ("API_KEY", "SECRET", "TOKEN", "PASSWORD")
+WORKER_ENV_RESERVED = {"ASR_WORKER_BACKEND": "--backend", "ASR_WHISPER_DECODE_PROFILE": "--whisper-profile"}
 
 
 class BenchError(RuntimeError):
@@ -111,6 +137,86 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     except (OSError, ValueError) as exc:
         raise BenchError(f"could not load manifest: {exc}") from exc
     return manifest, scorer.manifest_conditions(manifest, path)
+
+
+def load_front_end_module() -> Any:
+    """Load whisper_dsp_research.py once, only when a front end is requested."""
+    module_name = "_bench_whisper_dsp_research"
+    module = sys.modules.get(module_name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(module_name, Path(__file__).with_name("whisper_dsp_research.py"))
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        # Dataclasses resolve their module through sys.modules while the class is built.
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(module_name, None)
+            raise
+    return module
+
+
+def front_end_sample_rate(backend: str) -> int:
+    """The rate the app prepares audio at for ``backend`` (commands.rs)."""
+    return 16_000 if backend in SIXTEEN_KHZ_BACKENDS else 24_000
+
+
+class FrontEnd:
+    """Prepares each input once with a research profile, into a temporary directory.
+
+    Sample records keep the original audio path, so scoring still matches
+    manifest items by basename; only the worker reads the processed WAV.
+    """
+
+    def __init__(self, profile: str, directory: Path, sample_rate: int) -> None:
+        if profile not in FRONT_ENDS or profile == "none":
+            raise BenchError(f"unknown front end {profile!r}")
+        self.profile = profile
+        self.directory = directory
+        self.sample_rate = sample_rate
+        self.module = load_front_end_module()
+        self._prepared: dict[Path, tuple[Path, dict[str, Any]]] = {}
+
+    def prepare(self, audio: Path) -> tuple[Path, dict[str, Any]]:
+        """(processed WAV path, telemetry) for ``audio``."""
+        if audio not in self._prepared:
+            output = self.directory / f"{len(self._prepared):05d}-{audio.name}"
+            try:
+                metrics = self.module.process_wav_file(
+                    audio, output, profile=self.profile, target_sample_rate=self.sample_rate
+                )
+            except (OSError, ValueError) as exc:
+                raise BenchError(f"front end {self.profile} could not process {audio}: {exc}") from exc
+            metrics["vad_rejected"] = not metrics["vad_passed"]
+            self._prepared[audio] = (output, {field: metrics[field] for field in FRONT_END_FIELDS})
+        path, metrics = self._prepared[audio]
+        return path, dict(metrics)
+
+
+def segment_metrics(segments: Any) -> dict[str, Any] | None:
+    """Compact Whisper segment confidence, when the worker reports any."""
+    if not isinstance(segments, list):
+        return None
+
+    def values(key: str) -> list[float]:
+        found = []
+        for segment in segments:
+            value = segment.get(key) if isinstance(segment, dict) else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                found.append(float(value))
+        return found
+
+    logprobs = values("avg_logprob")
+    no_speech = values("no_speech_prob")
+    if not logprobs and not no_speech:
+        return None
+    return {
+        "segment_count": len(segments),
+        "mean_avg_logprob": sum(logprobs) / len(logprobs) if logprobs else None,
+        "min_avg_logprob": min(logprobs) if logprobs else None,
+        "max_no_speech_prob": max(no_speech) if no_speech else None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -672,30 +778,52 @@ def run_transcribe_loop(
     conditions: RequestConditions,
     record_device: bool = False,
     record_resources: bool = False,
+    *,
+    front_end: FrontEnd | None = None,
 ) -> list[dict[str, Any]]:
     """Run `repeat` transcriptions per audio file, return per-call records.
 
     Before each request the worker idles for `conditions.idle_gap_s` and, with
     live-preview load, serves preview requests for the simulated recording.
     Neither is included in `wall_ms`.
+
+    With a front end, the worker receives the processed WAV. An item its VAD
+    rejects is never sent, as the app stops at `NoVoiceDetected`: its record
+    has empty text, zero timings and no idle, preview or health requests.
     """
     records: list[dict[str, Any]] = []
     for audio in audio_paths:
         item_conditions = conditions
         if conditions.item_languages is not None and conditions.language is None:
             item_conditions = replace(conditions, language=conditions.item_languages[audio])
+        request_audio = audio
+        front: dict[str, Any] | None = None
+        if front_end is not None:
+            request_audio, front = front_end.prepare(audio)
         for _ in range(repeat):
+            if front is not None and front["vad_rejected"]:
+                record = {"audio": str(audio), "wall_ms": 0.0, "duration_ms": 0.0, "text": ""}
+                if conditions.item_languages is not None:
+                    record["language"] = item_conditions.language
+                record.update(front)
+                records.append(record)
+                continue
             if conditions.idle_gap_s > 0:
                 _sleep(conditions.idle_gap_s)
-            live = simulate_live_preview(session, audio, item_conditions) if conditions.live else None
+            live = simulate_live_preview(session, request_audio, item_conditions) if conditions.live else None
             with resource_monitor(getattr(getattr(session, "proc", None), "pid", None), enabled=record_resources) as resources:
-                response, wall_ms = session.request(transcribe_payload(audio, item_conditions))
-            record: dict[str, Any] = {
+                response, wall_ms = session.request(transcribe_payload(request_audio, item_conditions))
+            record = {
                 "audio": str(audio),
                 "wall_ms": wall_ms,
                 "duration_ms": float(response.get("duration_ms", float("nan"))),
                 "text": response.get("text", ""),
             }
+            confidence = segment_metrics(response.get("segments"))
+            if confidence is not None:
+                record["segment_metrics"] = confidence
+            if front is not None:
+                record.update(front)
             if conditions.item_languages is not None:
                 record["language"] = item_conditions.language
             if record_resources:
@@ -754,7 +882,38 @@ def worker_env(args: argparse.Namespace) -> dict[str, str]:
         env["ASR_WHISPER_DECODE_PROFILE"] = profile
     elif profile != "standard":
         raise BenchError(f"--whisper-profile {profile} requires --backend faster-whisper")
+    env.update(worker_env_pairs(args))
     return env
+
+
+def worker_env_argument(value: str) -> tuple[str, str]:
+    """Parse one ``--worker-env KEY=VALUE`` naming an explicit worker setting."""
+    key, separator, setting = value.partition("=")
+    if not separator:
+        raise argparse.ArgumentTypeError("must be KEY=VALUE")
+    if not WORKER_ENV_NAME.fullmatch(key) or any(word in key for word in WORKER_ENV_FORBIDDEN):
+        raise argparse.ArgumentTypeError(
+            f"{key!r} is not an allowed worker variable (ASR_[A-Z0-9_]+, never credentials)"
+        )
+    if key in WORKER_ENV_RESERVED:
+        raise argparse.ArgumentTypeError(f"{key} is set by {WORKER_ENV_RESERVED[key]}")
+    if "\0" in setting:
+        raise argparse.ArgumentTypeError("value must not contain NUL")
+    return key, setting
+
+
+def worker_env_pairs(args: argparse.Namespace) -> dict[str, str]:
+    """Validated ``--worker-env`` settings, sorted by name."""
+    pairs: dict[str, str] = {}
+    for entry in getattr(args, "worker_env", None) or []:
+        try:
+            key, setting = worker_env_argument(entry if isinstance(entry, str) else "=".join(entry))
+        except argparse.ArgumentTypeError as exc:
+            raise BenchError(f"--worker-env {exc}") from exc
+        if key in pairs:
+            raise BenchError(f"--worker-env {key} is given more than once")
+        pairs[key] = setting
+    return dict(sorted(pairs.items()))
 
 
 def request_conditions(args: argparse.Namespace) -> tuple[RequestConditions, dict[str, Any]]:
@@ -823,8 +982,21 @@ def request_conditions(args: argparse.Namespace) -> tuple[RequestConditions, dic
 
 
 def run_benchmark(args: argparse.Namespace, audio_paths: list[Path]) -> dict[str, Any]:
+    profile = getattr(args, "front_end", "none") or "none"
+    if profile == "none":
+        return _run_benchmark(args, audio_paths, None)
+    if profile not in FRONT_ENDS:
+        raise BenchError(f"unknown front end {profile!r}")
+    # Processed audio lives only for this run; results keep the original paths.
+    with tempfile.TemporaryDirectory(prefix="bench_asr_front_end_") as tmp:
+        front_end = FrontEnd(profile, Path(tmp), front_end_sample_rate(args.backend))
+        return _run_benchmark(args, audio_paths, front_end)
+
+
+def _run_benchmark(args: argparse.Namespace, audio_paths: list[Path], front_end: FrontEnd | None) -> dict[str, Any]:
     cmd = build_worker_cmd(args)
     env = worker_env(args)
+    extra_env = worker_env_pairs(args)
     conditions, condition_config = request_conditions(args)
     manifest = getattr(args, "manifest_data", None)
     if manifest is not None:
@@ -850,7 +1022,9 @@ def run_benchmark(args: argparse.Namespace, audio_paths: list[Path]) -> dict[str
             cold_load_ms.append(load_wall_ms)
             # One transcription per audio file counts as the "cold path"
             # (process start + load + first transcription).
-            cold_records.extend(run_transcribe_loop(session, audio_paths, 1, cold_conditions, record_device, record_resources))
+            cold_records.extend(run_transcribe_loop(
+                session, audio_paths, 1, cold_conditions, record_device, record_resources, front_end=front_end
+            ))
             if cold_i == 0:
                 model_name = load_resp.get("model", "?")
 
@@ -862,8 +1036,13 @@ def run_benchmark(args: argparse.Namespace, audio_paths: list[Path]) -> dict[str
         model_name = warm_load_resp.get("model", "?")
         # Health after load is outside every timer.
         worker_health = query_health(session)
-        warm_records = run_transcribe_loop(session, audio_paths, args.repeat, conditions, record_device, record_resources)
+        warm_records = run_transcribe_loop(
+            session, audio_paths, args.repeat, conditions, record_device, record_resources, front_end=front_end
+        )
 
+    # Items a front end rejected were never sent: their zero timings are not latencies.
+    timed_warm = [r for r in warm_records if not r.get("vad_rejected")]
+    timed_cold = [r for r in cold_records if not r.get("vad_rejected")]
     observed = sorted(
         {
             (record.get("device"), record.get("compute_type"))
@@ -873,19 +1052,31 @@ def run_benchmark(args: argparse.Namespace, audio_paths: list[Path]) -> dict[str
         key=lambda pair: (str(pair[0]), str(pair[1])),
     )
     warm: dict[str, Any] = {
-        "wall_ms": summarize([r["wall_ms"] for r in warm_records]),
-        "duration_ms": summarize([r["duration_ms"] for r in warm_records]),
+        "wall_ms": summarize([r["wall_ms"] for r in timed_warm]),
+        "duration_ms": summarize([r["duration_ms"] for r in timed_warm]),
     }
     if conditions.live is not None:
-        warm["live_drain_ms"] = summarize([r["live_drain_ms"] for r in warm_records])
-        warm["stop_to_final_ms"] = summarize([r["stop_to_final_ms"] for r in warm_records])
-        warm["preview_wall_ms"] = summarize([ms for r in warm_records for ms in r["preview_wall_ms"]])
+        warm["live_drain_ms"] = summarize([r["live_drain_ms"] for r in timed_warm])
+        warm["stop_to_final_ms"] = summarize([r["stop_to_final_ms"] for r in timed_warm])
+        warm["preview_wall_ms"] = summarize([ms for r in timed_warm for ms in r["preview_wall_ms"]])
     warm["samples"] = warm_records
+    cold: dict[str, Any] = {
+        "load_ms": summarize(cold_load_ms),
+        "wall_ms": summarize([r["wall_ms"] for r in timed_cold]),
+        "duration_ms": summarize([r["duration_ms"] for r in timed_cold]),
+        "samples": cold_records,
+    }
+    if front_end is not None:
+        for block, records in ((warm, warm_records), (cold, cold_records)):
+            rejected = sum(1 for r in records if r["vad_rejected"])
+            block["vad"] = {"passed": len(records) - rejected, "rejected": rejected}
 
     return {
         "config": {
             "backend": args.backend,
             "whisper_decode_profile": env.get("ASR_WHISPER_DECODE_PROFILE") if args.backend == "faster-whisper" else None,
+            **({"front_end": front_end.profile, "front_end_sample_rate": front_end.sample_rate} if front_end else {}),
+            **({"worker_env": extra_env} if extra_env else {}),
             "device_policy": "Vulkan0" if args.backend == "speech-cpp" else env.get("ASR_DEVICE", "auto"),
             "record_device": record_device,
             "worker_health": worker_health,
@@ -905,12 +1096,7 @@ def run_benchmark(args: argparse.Namespace, audio_paths: list[Path]) -> dict[str
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         },
         "warm": warm,
-        "cold": {
-            "load_ms": summarize(cold_load_ms),
-            "wall_ms": summarize([r["wall_ms"] for r in cold_records]),
-            "duration_ms": summarize([r["duration_ms"] for r in cold_records]),
-            "samples": cold_records,
-        },
+        "cold": cold,
     }
 
 
@@ -964,6 +1150,13 @@ def render_markdown(result: dict[str, Any]) -> str:
             f"{'greedy' if live['greedy'] else 'standard'} decoding, recording "
             + (f"{live['recording_s']:g} s" if live.get("recording_s") is not None else "= audio duration")
         )
+    if cfg.get("front_end"):
+        lines.append(
+            f"- front end: `{cfg['front_end']}` at {cfg.get('front_end_sample_rate')} Hz"
+            " (VAD-rejected items skip the worker, as the app's NoVoiceDetected)"
+        )
+    if cfg.get("worker_env"):
+        lines.append("- worker env: " + ", ".join(f"`{key}={value}`" for key, value in cfg["worker_env"].items()))
     lines.append(f"- worker cmd: `{' '.join(cfg['worker_cmd'])}`")
     lines.append(f"- audio files: {len(cfg['audio'])}  repeat (warm): {cfg['repeat']}  cold runs: {cfg['cold_runs']}")
     lines.append(f"- timestamp: {cfg['timestamp']}")
@@ -989,6 +1182,15 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines.append(row("cold duration (ASR pure)", cold["duration_ms"]))
     lines.append(row("cold load (model load)", cold["load_ms"]))
     lines.append("")
+    for label, block in (("warm", warm), ("cold", cold)):
+        vad = block.get("vad")
+        if vad:
+            lines.append(
+                f"- front-end VAD ({label} samples): {vad['passed']} passed, {vad['rejected']} rejected"
+                " (timings exclude rejected samples)"
+            )
+    if warm.get("vad") or cold.get("vad"):
+        lines.append("")
 
     # Quick gate hint against the ASR component budget (p50 < 800ms warm).
     warm_p50 = warm["wall_ms"]["p50"]
@@ -1040,6 +1242,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--quantization", default="4bit", help="model quantization (default: 4bit)")
     parser.add_argument("--whisper-profile", choices=["standard", "fast", "greedy"], default="standard", help="faster-whisper decode profile: standard keeps library defaults (beam_size=5, VAD off); fast uses beam_size=1 and VAD; greedy changes only beam_size=1, keeping VAD off (default: standard)")
     parser.add_argument("--language", type=language_argument, help="speech locale passed unchanged to the worker, e.g. ja-JP (default: backend language detection)")
+    parser.add_argument("--front-end", choices=FRONT_ENDS, default="none", help="process each input with a scripts/whisper_dsp_research.py profile at the app's rate for the backend before sending it; VAD-rejected items are not sent (default: none, the input unchanged)")
+    parser.add_argument("--worker-env", action="append", default=[], type=worker_env_argument, metavar="KEY=VALUE", help="explicit worker setting (ASR_[A-Z0-9_]+, never credentials, not ASR_WORKER_BACKEND or ASR_WHISPER_DECODE_PROFILE); repeatable and recorded in the result")
     parser.add_argument(
         "--audio",
         action="append",
