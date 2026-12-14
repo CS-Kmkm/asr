@@ -12,6 +12,35 @@ test("browser shortcut warnings are empty lists", async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
+test("quiet mode is off by default and normalizes missing or non-boolean values to off", async () => {
+  const api = await import("../api");
+  expect(api.defaultSettings.quietMode).toBe(false);
+  const legacy: Partial<import("../types").Settings> = { ...api.defaultSettings, noiseSuppression: "high" };
+  delete legacy.quietMode;
+  expect(api.normalizeSettings(legacy)).toEqual({ ...api.defaultSettings, noiseSuppression: "high", quietMode: false });
+  expect(api.normalizeSettings({ ...api.defaultSettings, quietMode: true }).quietMode).toBe(true);
+  expect(api.normalizeSettings({ ...api.defaultSettings, quietMode: "yes" as unknown as boolean }).quietMode).toBe(false);
+  expect(api.normalizeSettings({ automaticGain: false })).toEqual({ ...api.defaultSettings, automaticGain: false });
+});
+
+test("settings snapshots from a backend without quietMode read as off while an explicit on is kept", async () => {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+  const api = await import("../api");
+  const legacy: Partial<import("../types").Settings> = { ...api.defaultSettings, theme: "dark" };
+  delete legacy.quietMode;
+  vi.mocked(invoke).mockResolvedValueOnce({ settings: legacy, revision: 4 });
+  expect(await api.getSettings()).toEqual({ settings: { ...api.defaultSettings, theme: "dark", quietMode: false }, revision: 4 });
+  vi.mocked(invoke).mockResolvedValueOnce({ settings: { ...legacy, quietMode: true }, revision: 5 });
+  expect((await api.updateSettings({ quietMode: true })).settings.quietMode).toBe(true);
+  vi.mocked(invoke).mockResolvedValueOnce({ settings: legacy, revision: 6 });
+  expect((await api.updateSettings({ theme: "dark" })).settings.quietMode).toBe(false);
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["get_settings"],
+    ["update_settings", { patch: { quietMode: true } }],
+    ["update_settings", { patch: { theme: "dark" } }],
+  ]);
+});
+
 test("diagnostic folder uses a fixed native command without a client path", async () => {
   Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
   const api = await import("../api");

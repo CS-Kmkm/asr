@@ -107,6 +107,7 @@ export const defaultSettings: Settings = {
   noiseSuppression: "medium",
   inputGainPercent: 100,
   automaticGain: true,
+  quietMode: false,
   modelId: null,
   modelQuantization: "4bit",
   asrBackend: "faster-whisper",
@@ -137,6 +138,20 @@ export const defaultSettings: Settings = {
   globalStyleProfile: null,
   scopedStyleProfiles: [],
 };
+
+// Settings from an older backend can lack keys added later; those take their
+// defaults, and quiet mode stays off unless it was explicitly turned on.
+export function normalizeSettings(settings: Partial<Settings> | Settings): Settings {
+  return {
+    ...defaultSettings,
+    ...settings,
+    quietMode: typeof settings.quietMode === "boolean" ? settings.quietMode : false,
+  };
+}
+
+function normalizeSnapshot(snapshot: SettingsSnapshot): SettingsSnapshot {
+  return { ...snapshot, settings: normalizeSettings(snapshot.settings) };
+}
 
 export async function getAppState(): Promise<AppState> {
   if (!inTauri) {
@@ -223,7 +238,7 @@ let browserSettings: SettingsSnapshot = { settings: defaultSettings, revision: 0
 
 export async function getSettings(): Promise<SettingsSnapshot> {
   if (!inTauri) return browserSettings;
-  return invoke("get_settings");
+  return normalizeSnapshot(await invoke<SettingsSnapshot>("get_settings"));
 }
 
 // Lists the saved shortcuts that are inactive since startup, as
@@ -257,7 +272,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<Settings
     };
     return browserSettings;
   }
-  return invoke("update_settings", { patch });
+  return normalizeSnapshot(await invoke<SettingsSnapshot>("update_settings", { patch }));
 }
 
 export async function listHistory(filter: HistoryFilter = "all", options: { query?: string; before?: Pick<HistoryItem, "createdAt" | "id"> | null } = {}): Promise<HistoryItem[]> {

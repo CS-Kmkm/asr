@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { defaultSettings, getSettings, updateSettings } from "../api";
+import { defaultSettings, getSettings, normalizeSettings, updateSettings } from "../api";
 import type { Settings, SettingsSnapshot } from "../types";
 
 // A settings key shown with a value changed in this window that the backend
@@ -115,7 +115,8 @@ export function useSettings(options: SettingsCallbacks) {
     settingsRevisionRef.current = snapshot.revision;
     const first = !settingsLoadedRef.current;
     settingsLoadedRef.current = true;
-    confirmedSettingsRef.current = snapshot.settings;
+    // settings-changed can carry a snapshot from an older backend.
+    confirmedSettingsRef.current = normalizeSettings(snapshot.settings);
     showConfirmedWithLocalEdits();
     setSettingsLoaded(true);
     if (first && !snapshot.settings.setupComplete) callbacks.current.onSetupNeeded();

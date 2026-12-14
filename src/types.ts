@@ -72,6 +72,8 @@ export interface Settings {
   noiseSuppression: NoiseSuppression;
   inputGainPercent: number;
   automaticGain: boolean;
+  /** Opt-in: tune local gain, noise suppression and speech detection for quiet or whispered speech. */
+  quietMode: boolean;
   modelId: string | null;
   modelQuantization: ModelQuantization;
   asrBackend: AsrBackend;

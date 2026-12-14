@@ -32,6 +32,7 @@ const fieldLabels = {
   noiseSuppression: "Noise suppression",
   inputGainPercent: "Input gain",
   automaticGain: "Automatic gain",
+  quietMode: "Quiet / whisper mode",
   modelId: "ASR model",
   modelQuantization: "Load format",
   asrBackend: "ASR backend",
