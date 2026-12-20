@@ -10,6 +10,84 @@ export function IconButton({ icon, label, context, className = "", type = "butto
   return <button {...props} type={type} className={`icon-button ${className}`} aria-label={context ? `${label}: ${context}` : label} title={label}><Icon name={icon} /></button>;
 }
 
+export function ActionButton({
+  icon,
+  label,
+  className = "",
+  type = "button",
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconName; label: string }) {
+  return (
+    <button {...props} type={type} className={`action-button ${className}`}>
+      <Icon name={icon} size={16} />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+export function SettingsGroup({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: React.ReactNode;
+}) {
+  const id = React.useId();
+  return (
+    <section className="settings-group" aria-labelledby={id}>
+      <div className="settings-group-header">
+        <h3 id={id} className="settings-group-title">{title}</h3>
+        {description && <p className="settings-group-desc">{description}</p>}
+      </div>
+      <div className="settings-group-body">{children}</div>
+    </section>
+  );
+}
+
+export function CollapsibleSection({
+  title,
+  summary,
+  badge,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  badge?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(defaultOpen);
+  const panelId = React.useId();
+  return (
+    <section className={`settings-disclosure${open ? " open" : ""}`}>
+      <button
+        type="button"
+        className="settings-disclosure-trigger"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="settings-disclosure-copy">
+          <span className="settings-disclosure-title">{title}</span>
+          {summary && <span className="settings-disclosure-summary">{summary}</span>}
+        </span>
+        <span className="settings-disclosure-meta">
+          {badge && <span className="settings-disclosure-badge">{badge}</span>}
+          <span className="settings-disclosure-chevron" aria-hidden="true">
+            <Icon name="down" size={16} />
+          </span>
+        </span>
+      </button>
+      <div id={panelId} className="settings-disclosure-body" hidden={!open}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
 function formatBytes(bytes: number) {
   const mega = bytes / (1024 * 1024);
   return mega >= 1024 ? `${(mega / 1024).toFixed(1)} GB` : `${Math.round(mega)} MB`;

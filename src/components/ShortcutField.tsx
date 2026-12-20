@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { setShortcutCapture } from "../api";
+import { listenEvent, setShortcutCapture } from "../api";
 import { translateAppMessage, useI18n } from "../i18n";
 import { Icon } from "./Icon";
 
@@ -58,7 +57,7 @@ export function ShortcutField({ label, value, onChange, onKeyDown, conflict = fa
   useEffect(() => {
     mounted.current = true;
     let active = true;
-    const listener = listen<{ captureId: number; chord: string }>("shortcut-captured", ({ payload }) => {
+    const listener = listenEvent<{ captureId: number; chord: string }>("shortcut-captured", ({ payload }) => {
       if (active && payload.captureId === lease.current) finish(normalizeShortcutText(payload.chord) ?? payload.chord);
     });
     return () => {

@@ -5,7 +5,6 @@ import { useSettings } from "./hooks/useSettings";
 import { useAudioDevices } from "./hooks/useAudioDevices";
 import backendMessages from "./backend-messages.json";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   addDictionaryEntry,
@@ -30,6 +29,7 @@ import {
   getUiPreferences,
   getStartupHotkeyWarning,
   getShortcutWarning,
+  listenEvent,
   listDictionary,
   listHistory,
   listHistoryPage,
@@ -193,7 +193,7 @@ export default function App() {
       .catch(() => setLanguage(defaultSettings.uiLanguage));
     let unlisten: (() => void) | undefined;
     let active = true;
-    void listen<SettingsSnapshot>("settings-changed", ({ payload }) => apply(payload)).then((stop) => {
+    void listenEvent<SettingsSnapshot>("settings-changed", ({ payload }) => apply(payload)).then((stop) => {
       if (active) unlisten = stop;
       else stop();
     });
@@ -357,7 +357,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
     // Each snapshot applies on its own: one failed read must not drop the
     // others (for example the app state of a recording already running).
     const reportFailure = (error: unknown) => { if (active) showNotice(String(error), "error"); };
-    const appStateListener = listen<AppState>("app-state", (event) => {
+    const appStateListener = listenEvent<AppState>("app-state", (event) => {
       if (!active) return;
       appStateRevision += 1;
       applyAppState(event.payload);
@@ -381,17 +381,17 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
     listDictionary().then((nextDictionary) => {
       if (active && dictionaryRequestRef.current === dictionaryRequest) setDictionary(nextDictionary);
     }).catch(reportFailure);
-    const modelListener = listen<ModelStatus>("model-status", (event) => {
+    const modelListener = listenEvent<ModelStatus>("model-status", (event) => {
       applyModelStatus(event.payload);
     });
     const listeners = [
       appStateListener,
       modelListener,
-      listen<ModelProgress>("model-progress", (event) => {
+      listenEvent<ModelProgress>("model-progress", (event) => {
         if (modelPreparationActiveRef.current) setModelProgress(event.payload);
       }),
-      listen<GpuDiagnostics>("gpu-diagnostics", (event) => setGpu(event.payload)),
-      listen<{ kind: string; code?: string; outcome?: string; message: string }>("status", (event) => {
+      listenEvent<GpuDiagnostics>("gpu-diagnostics", (event) => setGpu(event.payload)),
+      listenEvent<{ kind: string; code?: string; outcome?: string; message: string }>("status", (event) => {
         if (MODEL_PREPARATION_KINDS.includes(event.payload.kind) && !modelPreparationActiveRef.current) return;
         // Quiet capture always publishes the operation-scoped error state.
         // This later hotkey status has no operation id; it must not resurrect
@@ -573,7 +573,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
       const reading = event === "history-changed" ? refreshHistory() : refreshDictionary();
       void reading.catch((error) => { if (active) showNotice(String(error), "error"); });
     };
-    const listening = listen(event, refresh)
+    const listening = listenEvent(event, refresh)
       .then((stop) => { refresh(); return stop; })
       .catch(() => { refresh(); return undefined; });
     return () => {
@@ -858,27 +858,41 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
       <aside>
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">LV</span>
-          <div className="sr-only">
+          <div className="brand-copy">
             <strong>{t("Local Voice")}</strong>
             <small>{t("Windows input")}</small>
           </div>
         </div>
         <nav aria-label={t("Main navigation")}>
           {primaryPages.map(item => (
-            <button key={item.id} aria-label={t(item.label)} title={t(item.label)} className={page === item.id ? "active" : ""} aria-current={page === item.id ? "page" : undefined} onClick={() => setPage(item.id)}><Icon name={pageIcons[item.id]} /></button>
+            <button key={item.id} aria-label={t(item.label)} title={t(item.label)} className={`nav-item${page === item.id ? " active" : ""}`} aria-current={page === item.id ? "page" : undefined} onClick={() => setPage(item.id)}>
+              <Icon name={pageIcons[item.id]} size={18} />
+              <span className="nav-label">{t(item.label)}</span>
+            </button>
           ))}
           <div className="nav-divider" />
-          <button aria-label={t("Settings")} title={t("Settings")} className={settingsArea ? "active" : ""} aria-expanded={settingsArea} onClick={() => setPage("settings")}><Icon name="settings" /></button>
+          <button aria-label={t("Settings")} title={t("Settings")} className={`nav-item${settingsArea ? " active" : ""}`} aria-expanded={settingsArea} onClick={() => setPage("settings")}>
+            <Icon name="settings" size={18} />
+            <span className="nav-label">{t("Settings")}</span>
+          </button>
           {settingsArea && <div className="settings-nav">
             {settingsPages.map(item => {
               const active = page === item.id && (!item.section || settingsSection === item.section);
-              return <button key={item.section ?? item.id} aria-label={t(item.navLabel ?? item.label)} title={t(item.navLabel ?? item.label)} className={active ? "active" : ""} aria-current={active ? "page" : undefined} onClick={() => {
+              return <button key={item.section ?? item.id} aria-label={t(item.navLabel ?? item.label)} title={t(item.navLabel ?? item.label)} className={`nav-item nav-subitem${active ? " active" : ""}`} aria-current={active ? "page" : undefined} onClick={() => {
                 if (item.section) setSettingsSection(item.section);
                 setPage(item.id);
-              }}><Icon name={item.icon} /></button>;
+              }}>
+                <Icon name={item.icon} size={17} />
+                <span className="nav-label">{t(item.navLabel ?? item.label)}</span>
+              </button>;
             })}
             <div className="nav-divider" />
-            {pages.filter(item => ["setup", "diagnostics"].includes(item.id)).map(item => <button key={item.id} aria-label={t(item.label)} title={t(item.label)} className={page === item.id ? "active" : ""} aria-current={page === item.id ? "page" : undefined} onClick={() => setPage(item.id)}><Icon name={pageIcons[item.id]} /></button>)}
+            {pages.filter(item => ["setup", "diagnostics"].includes(item.id)).map(item => (
+              <button key={item.id} aria-label={t(item.label)} title={t(item.label)} className={`nav-item nav-subitem nav-utility${page === item.id ? " active" : ""}`} aria-current={page === item.id ? "page" : undefined} onClick={() => setPage(item.id)}>
+                <Icon name={pageIcons[item.id]} size={17} />
+                <span className="nav-label">{t(item.label)}</span>
+              </button>
+            ))}
           </div>}
         </nav>
       </aside>

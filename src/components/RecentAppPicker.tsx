@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { clearRecentApps, listRecentApps } from "../api";
+import { clearRecentApps, listenEvent, listRecentApps } from "../api";
 import { useI18n } from "../i18n";
 import { categoryLabels, profileCategories } from "../stylePresets";
 import { HelpHint, IconButton } from "./ui";
@@ -24,7 +23,7 @@ export function RecentAppPicker({ scopes, onChoose }: { scopes: string[]; onChoo
     mounted.current = true;
     // Subscribe before the initial snapshot, so an observation cannot fall
     // between that snapshot and listener registration without reconciliation.
-    const listening = listen("recent-apps-changed", () => { void refresh(); })
+    const listening = listenEvent("recent-apps-changed", () => { void refresh(); })
       .then((unlisten) => { if (mounted.current) void refresh(); return unlisten; })
       .catch(() => { if (mounted.current) void refresh(); return undefined; });
     return () => { mounted.current = false; requestRef.current += 1; void listening.then((unlisten) => unlisten?.()); };

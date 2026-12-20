@@ -6,7 +6,7 @@ import { clearRecentApps, listRecentApps } from "../api";
 import type { RecentApp } from "../types";
 import { listen } from "@tauri-apps/api/event";
 
-vi.mock("../api", () => ({ clearRecentApps: vi.fn(), listRecentApps: vi.fn() }));
+vi.mock("../api", async (original) => ({ ...await original<typeof import("../api")>(), clearRecentApps: vi.fn(), listRecentApps: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 beforeEach(() => { vi.mocked(listen).mockReset().mockResolvedValue(() => {}); vi.mocked(clearRecentApps).mockReset().mockResolvedValue(); vi.mocked(listRecentApps).mockReset().mockResolvedValue([]); });
 function show(scopes: string[] = []) {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listenEvent } from "../api";
 import type { AudioLevel } from "../types";
 import { useI18n } from "../i18n";
 
@@ -12,7 +12,7 @@ export function RecordingLevel() {
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
-    void listen<AudioLevel>("audio-level", ({ payload }) => {
+    void listenEvent<AudioLevel>("audio-level", ({ payload }) => {
       if (active) setPeak(Number.isFinite(payload.peak) ? Math.min(1, Math.max(0, payload.peak)) : 0);
     }).then((stop) => {
       if (active) unlisten = stop;

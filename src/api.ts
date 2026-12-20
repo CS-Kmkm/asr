@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppState,
   AudioDevice,
@@ -20,7 +21,13 @@ import type {
   HistoryRetention,
 } from "./types";
 
-const inTauri = "__TAURI_INTERNALS__" in window;
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const isTestEnv = typeof process !== "undefined" && process.env?.NODE_ENV === "test";
+
+export function listenEvent<T>(event: string, handler: EventCallback<T>): Promise<UnlistenFn> {
+  if (!inTauri && !isTestEnv) return Promise.resolve(() => {});
+  return listen<T>(event, handler);
+}
 
 export async function getStorageDiagnostics(): Promise<StorageDiagnostics | null> {
   if (!inTauri) return null;
@@ -186,6 +193,7 @@ export async function startDictationTest(): Promise<number> {
 }
 
 export async function stopDictationTest(id: number): Promise<RecordingResult> {
+  if (!inTauri) throw new Error("Setup tests require the desktop app.");
   return invoke("stop_dictation_test", { id });
 }
 
@@ -229,7 +237,8 @@ export async function cancelRecording(): Promise<void> {
   return invoke("cancel_recording");
 }
 
-export function copyFailedInsertion(operationId: number): Promise<void> {
+export async function copyFailedInsertion(operationId: number): Promise<void> {
+  if (!inTauri) return;
   return invoke("copy_failed_insertion", { operationId });
 }
 
@@ -325,6 +334,7 @@ export async function previewHistoryRetentionPurge(retention: HistoryRetention):
 // as a number array instead. History audio is always stored as WAV, so its
 // name and type follow from the id.
 export async function getHistoryAudio(id: number): Promise<HistoryAudioPayload> {
+  if (!inTauri) throw new Error("History audio is available only in the desktop app.");
   const body = await invoke<ArrayBuffer | number[]>("get_history_audio", { id });
   return {
     bytes: Array.isArray(body) ? new Uint8Array(body).buffer : body,
@@ -334,6 +344,7 @@ export async function getHistoryAudio(id: number): Promise<HistoryAudioPayload> 
 }
 
 export async function retryHistoryItem(id: number): Promise<RecordingResult> {
+  if (!inTauri) throw new Error("History retry requires the desktop app.");
   return invoke("retry_history_item", { id });
 }
 
@@ -454,14 +465,25 @@ export async function proposeDictionaryCandidateFromEdit(historyId: number, edit
 }
 
 export async function proposeStyleFromEdit(historyId: number, editedText: string): Promise<import("./types").StylePreference[]> {
+  if (!inTauri) return [];
   return invoke("propose_style_from_edit", { historyId, editedText });
 }
 export async function setLearnedStyleRule(rule: import("./types").LearnedStyleRule, enabled: boolean): Promise<SettingsSnapshot> {
+  if (!inTauri) return browserSettings;
   return invoke("set_learned_style_rule", { rule, enabled });
 }
-export async function getLocalServerStatus(): Promise<import("./types").LocalServerStatus> { return invoke("get_local_server_status"); }
-export async function startLocalServer(): Promise<import("./types").LocalServerStatus> { return invoke("start_local_server"); }
-export async function stopLocalServer(): Promise<void> { return invoke("stop_local_server"); }
+export async function getLocalServerStatus(): Promise<import("./types").LocalServerStatus> {
+  if (!inTauri) return { state: "stopped", pid: null, readyMs: null };
+  return invoke("get_local_server_status");
+}
+export async function startLocalServer(): Promise<import("./types").LocalServerStatus> {
+  if (!inTauri) throw new Error("The local server can be started only in the desktop app.");
+  return invoke("start_local_server");
+}
+export async function stopLocalServer(): Promise<void> {
+  if (!inTauri) return;
+  return invoke("stop_local_server");
+}
 
 /** Deletes suggestions from edits and learned entries; returns the number of deleted rows. */
 export async function deleteLearnedPersonalization(): Promise<number> {

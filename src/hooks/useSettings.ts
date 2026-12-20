@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { defaultSettings, getSettings, normalizeSettings, updateSettings } from "../api";
+import { defaultSettings, getSettings, listenEvent, normalizeSettings, updateSettings } from "../api";
 import type { Settings, SettingsSnapshot } from "../types";
 
 // A settings key shown with a value changed in this window that the backend
@@ -77,7 +76,7 @@ export function useSettings(options: SettingsCallbacks) {
     let active = true;
     let unlisten: (() => void) | undefined;
     void loadSettings();
-    void listen<SettingsSnapshot>("settings-changed", ({ payload }) => {
+    void listenEvent<SettingsSnapshot>("settings-changed", ({ payload }) => {
       if (active) applyReadSnapshot(payload);
     }).then((stop) => {
       if (active) unlisten = stop;

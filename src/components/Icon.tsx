@@ -34,6 +34,7 @@ const shapes = {
   all: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
   translate: <><path d="M2 5h12M8 2v3M4 5c0 5 6 9 9 10M12 5c0 5-6 9-10 10M14 22l4-11 4 11M16 18h4" /></>,
   ask: <><path d="M21 12a9 9 0 0 1-9 9H3v-9a9 9 0 1 1 18 0Z" /><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4M12 17h.01" /></>,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof shapes;
