@@ -95,3 +95,36 @@
 ## 5. 進捗と検証記録
 
 - 2026-12-14: Phase 4 作業契約・一次文献レビュー・事前登録採用ゲート・Wave 1〜4 分割計画を作成。
+- **Wave 1（データ・研究基盤）**: `jvs:whisper10`／`jvs:parallel100` の取得と話者分離分割、小声・非音声層の manifest 生成、現行 Rust DSP/VAD の Python 参照実装と Module A/B/C 候補、`bench_asr.py --front-end` 連携、`score_asr.py` の VAD通過率／誤拒否率／幻覚率／条件付きCER／paired bootstrap 95% CI を実装。
+- **Wave 2（実データ評価）**: `jvs_ver1.zip`（SHA-256 `37180e2f87bd1a3e668d7c020378f77cebf61dd57d4d74c71eb0114f386a3999`、3,536,595,425 bytes）を検証。`whisper10` 1,000 WAV、`parallel100` 9,997 WAV（上流で3件欠落）、`whisper10` のユニーク発話ID 505件（`parallel100` と5件・`nonpara30` と500件が重複）のため、`whisper10` と `parallel100` は同一話者・別文として扱う。`int(sha256("jvs:<speaker>").hexdigest(), 16) % 100 < 50` で `holdout` 55話者／それ以外で `dev` 45話者。
+  - 5モデルのゼロショット `dev` 比較（Haas-ja-v1.0、Parakeet Japanese、Qwen3-ASR 0.6B／1.7B、faster-whisper `large-v3-turbo`）を実施。3.1 節の `sherpa-onnx ReazonSpeech k2-v2` は run 集合に含めていない。
+  - `dev` 較正: ノイズフロア増幅上限 `0.0045` が `DualFeatureVad::FULLBAND_RMS` と一致して定常ハム `10/10` を誤通過させたため `0.0028` に変更し、誤通過 `0/10`。
+  - `dev` アブレーションで Module A + B（`quiet_whisper`）を採用。Module C（`quiet_whisper_tilt_lowboost`・`quiet_whisper_preemph`）と Module D の Whisper デコード閾値緩和は、非音声の悪化・実囁き声CERの悪化・CER効果なし（遅延も層により増減し一貫性なし）のため棄却し、Rust へ移植しない。
+  - 凍結 `holdout` を1回評価（Haas、faster-whisper `large-v3-turbo`、Qwen3-ASR 1.7B）。集計は `docs/eval_set/results/issue-113-whisper-research-v1.json`。
+- **Wave 3A（Rust）**: `AudioProcessingProfile::QuietWhisper`（Module A + `DualFeatureVad`）を移植。`Normal` は変更なし。Golden Vector（`docs/eval_set/whisper_dsp_golden_v1.json`）6ベクトル × 2プロファイルの12 run がビット一致（`max_abs_sample_error_f32 = 0.000e0`、VAD/指標 100% 一致）。`--release` の 10秒・16 kHz 音声の DSP + VAD は 1.467 ms（小声）／1.456 ms（60 Hz ハム）／1.458 ms（デジタル無音）。
+- **Wave 3B（UI）**: 明示的 opt-in の `quietMode`（Settings → Input →「小声・囁きモード」、既定オフ、録音中は変更不可）と日英 i18n、設定修復ラベルを追加。
+- **Wave 4（文書・統合確認）**: 研究ノート [docs/whisper_speech_research.md](../whisper_speech_research.md) と README を更新。`feat/issue-113-whisper-asr` の統合 CI はすべて PASS（`cargo clippy --all-targets -- -D warnings` 警告0、`cargo test --lib` 1094 passed／0 failed／13 ignored、`pnpm exec tsc --noEmit`、Vitest 21 files／256 tests、`pnpm build`、`node --test` 12/12、Python `unittest` 203 tests、`score_asr.py --self-test`）。
+
+### 5.1 採用ゲート判定（凍結 `holdout`、`normal` → `quiet_whisper`、paired bootstrap `B=2000`、`seed=20261214`）
+
+| ゲート | Haas-ja-v1.0 | faster-whisper `large-v3-turbo` | Qwen3-ASR 1.7B |
+|---|---|---|---|
+| 1. 実囁き `jvs-whisper-holdout-v1` | −3.20 pt（−43.37%、utt [−6.37, −0.85]、spk [−6.02, −0.83]）通過 | −2.61 pt（−28.21%、utt [−5.62, −0.46]、spk [−5.24, −0.41]）通過 | −1.90 pt（−19.16%）だが utt [−4.87, +0.28]・spk [−4.58, +0.18] がゼロをまたぎ、FRR改善 −4.00 pt も 15.0 pt 未満のため**未達** |
+| 1. 遠距離囁き `jvs-whisper-dist-holdout-v1` | −52.89 pt（−92.14%、utt [−63.38, −43.02]）通過 | −52.09 pt（−88.69%、utt [−62.22, −42.41]）通過 | −51.05 pt（−86.31%、utt [−61.24, −41.38]）通過 |
+| 1. 小声 `jvs-quiet-clean-holdout-v1` | −4.81 pt（−60.20%、utt [−9.16, −1.46]、spk [−9.93, −0.84]）通過 | −5.00 pt（−47.92%、utt [−9.36, −1.66]、spk [−9.92, −1.27]）通過 | −4.49 pt（−39.19%、utt [−8.61, −1.30]、spk [−9.32, −0.86]）通過 |
+| 2. 通常発話 `jvs-parallel-holdout-v1`（`<= +0.50 pt`） | +0.00 pt 通過 | −0.33 pt 通過 | +0.05 pt 通過 |
+| 3. `nonspeech-holdout-v1`（VAD通過 / 幻覚） | 10/30 / 10/30 → 10/30 / 10/30（+0.00 pt）通過 | 同左 通過 | 同左 通過 |
+| 4. DSP/VAD `< 5.0 ms`・Golden Vector | 1.467 ms、誤差 `0.000e0`、VAD 100% 一致（モデル非依存）通過 | 同左 | 同左 |
+
+- `nonspeech-holdout-v1` でVADを通過する10件は無声呼気バーストで、デジタル無音と定常ハムはVADで棄却され幻覚は出ない。
+- `jvs-quiet-noisy-holdout-v1` は3モデルとも CI がゼロをまたぐ（Haas +0.14 pt、Whisper −0.46 pt、Qwen 1.7B −0.24 pt）。定常雑音で `percentile_noise_floor` が高く、`0.0028` の増幅上限がゲインを制限するため（幻覚防止のための意図した挙動）。
+- `practical-ja-smoke-v1` は3モデルとも点推定で改善（−1.42〜−1.66 pt、VAD 59/60 → 60/60）だが CI はゼロをまたぎ、非劣化の確認として扱う。
+- 結論: Haas と Whisper では Gate 1〜4 をすべて満たしたため、Module A + B を `QuietWhisper` として opt-in 統合した。Qwen3-ASR 1.7B は実囁き層の CER 改善が有意でない点を研究ノートに明記する。
+
+### 5.2 未完了事項と既知の制限
+
+- JVS はプロ話者のスタジオ収録であり、実環境マイク・遠距離収音への汎化は主張しない。
+- 高振幅の無声呼気バースト（`nonspeech` の 10/30）は `Normal`・`QuietWhisper` の両方でVADを通過する。囁き声を落とさずに弾くには軽量なニューラルVAD（Silero 等）が必要と考えられ、今後の課題とする。
+- `quietMode: true` と `incrementalFinalAsr: true` を同時に有効にした場合、`src-tauri/src/live_dictation/incremental.rs` の区間境界判定は従来の `0.01` エネルギー閾値のまま（`incrementalFinalAsr` の既定は `false`）。
+- Windows デスクトップでの実マイク録音による E2E 確認と WebView2 の表示確認は、このブランチでは未実施。
+- 追加学習は開始していない。実環境の囁き声で VAD 通過後の条件付きCERが高いまま残ると確認できた場合に限り、データ・ライセンス・コスト・価値の基準（研究ノート 8 章）を満たす別Issueとして提案する。
