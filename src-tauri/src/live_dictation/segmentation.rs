@@ -200,7 +200,7 @@ impl VoiceGate {
             },
             AudioProcessingProfile::QuietWhisper => {
                 let vad = DualFeatureVad::default();
-                debug_assert_eq!(vad.frame_duration, FRAME);
+                assert_eq!(vad.frame_duration, FRAME);
                 Self {
                     kind: VoiceGateKind::Dual {
                         active: vad.frame_activity(&audio.samples, audio.config.target_sample_rate),

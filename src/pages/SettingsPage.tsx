@@ -381,7 +381,7 @@ export function SettingsPage({
         <SettingRow title={t("Quiet / whisper mode")}
           detail={t("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")}
           detailMode="inline"
-          help={t("Off by default. When on, the input gain, noise suppression and speech detection on this PC are tuned so quiet voices and whispered speech are recognized more reliably. Everything runs locally, and no extra audio is sent anywhere. When off, Normal mode works exactly as before. In noisy places, background breath, rustling and other faint sounds are picked up more easily, so turn it off when you speak at a normal volume.")}
+          help={t("Off by default. When on, the input gain, noise suppression and speech detection on this PC are tuned so quiet voices and whispered speech are recognized more reliably. Audio enhancement runs locally; if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual. When off, Normal mode works exactly as before. In noisy places, background breath, rustling and other faint sounds are picked up more easily, so turn it off when you speak at a normal volume.")}
           control={<Toggle label={t("Quiet / whisper mode")} checked={settings.quietMode ?? false} disabled={recording} onChange={(value) => onSave({ quietMode: value })} />} />
       </section>
       <section className="panel" hidden={section !== "all" && section !== "shortcuts"}>

@@ -448,16 +448,19 @@ def percentile_noise_floor(samples: Sequence[float], sample_rate: int, frame_dur
     return max(levels[((len(levels) - 1) * percentile) // 100], _C["0.000_2"])
 
 
-def snr_capped_gain(measured_rms: float, noise_floor: float, *, exact_f32: bool = True) -> float:
+def snr_capped_gain(measured_rms: float, noise_floor: float, *, manual_gain: float = 1.0,
+                    exact_f32: bool = True) -> float:
     """Extended AGC (target 0.08, gain range [0.5, 16x]).
 
-    The ``noise_floor * gain <= 0.0028`` cap (strictly below Module B's 0.0045
-    full-band VAD threshold) only restricts amplification (gain >= 1.0), so
+    The ``noise_floor * (manual_gain * auto_gain) <= 0.0028`` cap (strictly below
+    Module B's 0.0045 full-band VAD threshold) only restricts amplification so
     continuous loud speech without silence is never attenuated below [0.5, 1.0].
     """
     r = f32 if exact_f32 else _identity
     c = _C if exact_f32 else {"0.0028": 0.0028, "1e-9": 1e-9, "0.08": 0.08, "0.000_1": 0.0001}
-    effective_max_gain = min(MODULE_A_MAX_GAIN, max(1.0, r(c["0.0028"] / max(noise_floor, c["1e-9"]))))
+    manual_boost = max(r(manual_gain), 1.0)
+    combined_cap = min(MODULE_A_MAX_GAIN, max(1.0, r(c["0.0028"] / max(noise_floor, c["1e-9"]))))
+    effective_max_gain = max(r(combined_cap / manual_boost), 0.5)
     if measured_rms > c["0.000_1"]:
         return min(max(r(c["0.08"] / measured_rms), 0.5), effective_max_gain)
     return 1.0

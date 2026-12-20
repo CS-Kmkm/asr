@@ -207,10 +207,13 @@ fn enhance_quiet_whisper(
 
     let measured_rms = (sum_sq / samples.len() as f64).sqrt() as f32;
     let automatic_gain = if config.automatic_gain && measured_rms > 0.000_1 {
-        // The noise cap only limits amplification: loud speech may still be
-        // attenuated down to 0.5x.
-        let effective_max_gain =
+        // Cap combined (manual * automatic) amplification so stationary noise
+        // stays below DualFeatureVad::FULLBAND_RMS even when manual input gain
+        // is raised above 100%, while keeping the attenuation floor at 0.5x.
+        let manual_boost = config.gain.max(1.0);
+        let combined_cap =
             QUIET_MAX_GAIN.min(1.0f32.max(QUIET_MAX_BOOSTED_NOISE_RMS / noise_floor.max(1e-9)));
+        let effective_max_gain = (combined_cap / manual_boost).max(0.5);
         (QUIET_TARGET_RMS / measured_rms).clamp(0.5, effective_max_gain)
     } else {
         1.0
@@ -1087,5 +1090,39 @@ mod tests {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             assert_eq!(vad.contains_voice, voice, "QuietWhisper on {name}");
         }
+    }
+
+    #[test]
+    fn quiet_profile_caps_stationary_noise_when_manual_gain_is_raised_and_ns_is_off() {
+        let rate = 16_000;
+        let mut samples = lcg_noise(rate as usize, 0.000_5, 4242);
+        let config = AudioEnhancementConfig {
+            noise_suppression: NoiseSuppressionLevel::Off,
+            automatic_gain: true,
+            gain: 2.0,
+        };
+        let (vad, _noise_floor, (_nf, automatic_gain)) = process(
+            &mut samples,
+            rate,
+            AudioProcessingProfile::QuietWhisper,
+            config,
+        );
+        let output_rms = (samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>()
+            / samples.len() as f64)
+            .sqrt() as f32;
+        assert!(
+            !vad.contains_voice,
+            "stationary noise at manual gain 2.0 with NS off must not trigger QuietWhisper VAD (rms={output_rms})"
+        );
+        assert!(
+            output_rms < crate::audio::vad::DualFeatureVad::FULLBAND_RMS,
+            "boosted stationary noise rms {output_rms} crossed VAD threshold {}",
+            crate::audio::vad::DualFeatureVad::FULLBAND_RMS
+        );
+        assert!(
+            automatic_gain * config.gain <= 6.0,
+            "combined gain {} should stay capped by SNR ceiling",
+            automatic_gain * config.gain
+        );
     }
 }

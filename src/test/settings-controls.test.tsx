@@ -99,7 +99,7 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   fireEvent.click(screen.getByRole("button", { name: "Help: Quiet / whisper mode" }));
   const help = screen.getByRole("tooltip").textContent;
   expect(help).toContain("Off by default.");
-  expect(help).toContain("no extra audio is sent anywhere");
+  expect(help).toContain("if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual");
   expect(help).toContain("Normal mode works exactly as before");
   expect(help).toContain("breath, rustling and other faint sounds are picked up more easily");
   app.unmount();
@@ -109,7 +109,7 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   fireEvent.click(screen.getByRole("button", { name: "ヘルプ: 小声・囁きモード" }));
   const jaHelp = screen.getByRole("tooltip").textContent;
   expect(jaHelp).toContain("既定ではオフです。");
-  expect(jaHelp).toContain("処理はすべてローカルで行い、追加の音声をどこにも送信しません。");
+  expect(jaHelp).toContain("クラウド音声認識バックエンドを選択している場合、このモードで検出された録音は通常どおりその送信先へ送られます。");
   expect(jaHelp).toContain("オフのときは通常モードの動作は変わりません。");
   expect(jaHelp).toContain("騒がしい場所では背景の息づかいや衣擦れなどの小さな音を拾いやすくなる");
 });

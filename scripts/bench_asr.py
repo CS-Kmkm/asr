@@ -99,7 +99,7 @@ SIXTEEN_KHZ_BACKENDS = {"faster-whisper", "speech-cpp", "sherpa-onnx", "transfor
 # --worker-env accepts explicit worker settings only, never credentials, and
 # not the variables other options already set explicitly.
 WORKER_ENV_NAME = re.compile(r"ASR_[A-Z0-9_]+")
-WORKER_ENV_FORBIDDEN = ("API_KEY", "SECRET", "TOKEN", "PASSWORD")
+WORKER_ENV_FORBIDDEN = ("API_KEY", "KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL", "AUTH")
 WORKER_ENV_RESERVED = {"ASR_WORKER_BACKEND": "--backend", "ASR_WHISPER_DECODE_PROFILE": "--whisper-profile"}
 
 
