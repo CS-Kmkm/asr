@@ -9,6 +9,7 @@
 |---|---|---|---|
 | FLEURS | `ja_jp` / `en_us` の `test` | [Google / FLEURS](https://huggingface.co/datasets/google/fleurs)、Alexis Conneau ほか | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | LibriSpeech | `test-clean`、必要時に `test-other` | [OpenSLR resource 12](https://www.openslr.org/12)、Vassil Panayotov、Guoguo Chen、Daniel Povey、Sanjeev Khudanpur | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| JVS | `whisper10`（囁き声）/ `parallel100`（通常読み上げ） | [JVS corpus](https://sites.google.com/site/shinnosuketakamichi/research-topics/jvs_corpus)、Shinnosuke Takamichi ほか（[arXiv:1908.06248](https://arxiv.org/abs/1908.06248)） | 非商用の研究・個人利用のみ、音声の再配布禁止（`JVS-noncommercial-no-redistrib`。詳細は後述） |
 
 FLEURS のリビジョンは `70bb2e84b976b7e960aa89f1c648e09c59f894dd` に固定しています。
 LibriSpeech は OpenSLR の配布アーカイブを使い、取得時の SHA256 を記録します。
@@ -79,6 +80,73 @@ Qwen比較の要約は[issue-89-qwen3-context-v1.json](results/issue-89-qwen3-co
 専門語は `--terms`、数値・否定・句読点はraw/normalizedの差と発話別CSVから確認できます。
 クラウド費用・VRAM/CPU計測は自動化していません。必要な実測は別途記録します。
 
+## 囁き声・小声評価用のJVSと派生層（Issue #113）
+
+Phase 4 の小声・囁き声評価では、[JVS corpus](https://sites.google.com/site/shinnosuketakamichi/research-topics/jvs_corpus)
+（Takamichi ほか、[arXiv:1908.06248](https://arxiv.org/abs/1908.06248)）の公式 `jvs_ver1.zip`（約3.54 GB）を使います。
+対象は100話者の `whisper10`（実囁き声、各話者約10発話）と、同じ話者の `parallel100`（通常読み上げ、各話者約100発話）です。
+`jvs:whisper10` と `jvs:parallel100` は同じアーカイブを共有し、キャッシュは
+`bench_data/downloads/jvs/ver1/jvs_ver1.zip` の1ファイルです。両方を指定しても取得とSHA256検証は1回だけです。
+配布URLはGoogle Driveのクエリ付きURLのため、保存名は `jvs_ver1.zip` に固定しています。
+
+ライセンス表記は `JVS-noncommercial-no-redistrib` です。音声は非商用の研究・個人利用に限られ、
+**音声も、変換・減衰・雑音重畳などの派生波形も再配布しません**。
+台本（JSUT由来）とタグのライセンスは公開元の記載に従ってください（タグは CC BY-SA 4.0 と案内されています）。
+リポジトリに保存できるのは、発話ID・SHA256・選択条件だけを含む lock
+（`docs/eval_set/public/jvs-*.lock.json`）です。音声・参照文・manifest は `bench_data/` の外へ出しません。
+
+各話者の `transcripts_utf8.txt` は `<発話ID>:<本文>` 形式で、最初の `:` 以降を改変せず参照文にします
+（行末の改行だけを除き、本文中の空白や `:` は残します）。UTF-8 BOM と CRLF に対応します。
+本文が空の行は警告に件数を表示して除外し、対応するWAVも対象外にします。
+台本にあってアーカイブにWAVがない行は警告に件数を表示します。`build --lock` では lock の発話が一つでも欠ければ失敗します。
+WAVの長さはヘッダから読み、`wave` モジュールが読めない形式だけPyAVでデコードして求めます。
+24 kHz から16 kHz への変換で生じる端数のため、JVSの長さ照合の許容差は2サンプル（16 kHz）です。
+IDは `jvs-<subset>-<話者>-<発話ID>`（例: `jvs-parallel100-jvs001-VOICEACTRESS100_001`）で、2つのsubset間で衝突しません。
+
+pool は話者IDをグループにして `sha256("jvs:<話者>")` で決めます。subset名はハッシュに含めないため、
+`jvs001`〜`jvs100` の各話者は `whisper10` と `parallel100` で必ず同じ pool に入り、dev と holdout の話者は重なりません。
+各 pool 内では LibriSpeech・JVNV と同じく、話者の巡回と発話長の三分位で選びます。
+同じ話者の囁き声と通常発話を対にして比較できます。
+
+```powershell
+uv run scripts/bench_data.py fetch --source jvs:whisper10 --source jvs:parallel100 --accept-license
+uv run scripts/bench_data.py build --source jvs:whisper10 --profile dev --out jvs-whisper-dev-local-v1
+uv run scripts/bench_data.py lock --manifest bench_data/manifests/jvs-whisper-dev-local-v1.json --output docs/eval_set/public/jvs-whisper-dev-v1.lock.json
+```
+
+取得結果がZIPでない場合（Google Driveの確認ページなど）は、`fetch` がエラーにしてアーカイブと隣接JSONの正確なパスを表示します。
+そのパスを確認して両ファイルを削除するか、別の `--cache-dir` で取得し直してください。
+
+JVSはプロ話者のスタジオ収録です。JVSでの改善を実環境のマイク一般での性能とはみなしません。
+台本は JSUT（`voiceactress100` など）に由来し、JSUT は日本語音声の評価・学習で広く使われています。
+そのため、Whisper・Haas・Parakeet・Qwen3-ASR・ReazonSpeech などの事前学習との重複を否定できません。
+JVSは統制された比較用として扱い、絶対CERの順位より、同じモデル・同じ音声での条件差（paired差）を優先して判断します。
+
+### 派生音響層（`scripts/build_whisper_eval_strata.py`）
+
+標準ライブラリだけで、ローカルの評価層を決定的に生成します。出力は `bench_data/audio/<名前>/` と
+`bench_data/manifests/<名前>.json`（`asr-bench-manifest/1`）で、`bench_asr.py` / `score_asr.py` でそのまま使えます。
+派生音声は元コーパスの条件を継承するため、コミットも再配布もしません。既存の出力名は上書きせず失敗します。
+
+| `--mode` | 内容 | 主なオプション |
+|---|---|---|
+| `quiet_clean` | 既存manifestの各発話を減衰（有声の小声）。参照文はそのまま | `--manifest`、`--attenuate-db`（繰り返し可、-80〜0、既定 -24） |
+| `quiet_noisy` | 減衰後に定常室内雑音（60/120 Hzハム＋ピンク雑音）を加算 | 上記＋`--noise-rms`（既定 0.0012）、`--seed` |
+| `nonspeech` | 正解が空文字の非音声：デジタル無音、定常ハム＋室内雑音、無声の呼気状バースト | `--count`（既定30）、`--seed`、`--pool`、`--language` |
+
+`quiet-clean` / `quiet-noisy` の表記も受け付けます。乱数は項目ごとに seed・項目ID・条件のSHA256から作るため、
+処理順に依存せず同じ入力・オプションから同じ波形になります。各項目には `stratum`・`attenuation_db`・
+`source_item_id`・`source_rms`・`target_rms`（出力の実測RMS）などを記録します。
+
+```powershell
+uv run scripts/build_whisper_eval_strata.py --mode quiet_clean --manifest bench_data/manifests/jvs-parallel-dev-local-v1.json --attenuate-db -24 --attenuate-db -30 --out quiet-clean-dev-local-v1
+uv run scripts/build_whisper_eval_strata.py --mode quiet_noisy --manifest bench_data/manifests/jvs-parallel-dev-local-v1.json --out quiet-noisy-dev-local-v1
+uv run scripts/build_whisper_eval_strata.py --mode nonspeech --count 30 --seed 20261103 --out nonspeech-dev-local-v1
+```
+
+減衰は通常発話の振幅を下げるだけで、声帯振動のない実囁き声（`jvs:whisper10`）とは音響的に別物です。
+小声と囁き声は別の層として評価してください。
+
 ## 実時間streaming replay
 
 `bench_asr.py --live-preview` はbatchの反復要求です。streaming engineの評価には
@@ -135,6 +203,7 @@ worker処理時間は不明なので `duration_ms=null` です。`stable_retract
 | [Parakeet Japanese](https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja) | ReazonSpeech v2.0で学習。公開カードにJSUT/Common Voice/TEDxJPの評価あり | ReazonSpeechは主順位から除外。FLEURS/JVNVへの重複は未確認 |
 | [Whisper](https://github.com/openai/whisper/blob/main/model-card.md) / faster-whisper | 大規模Web音声で学習、全学習項目は公開されていない | FLEURS/JVNVへの重複は不明。変換モデルのrevisionも別途記録 |
 | 将来のNemotron/Qwen3等 | 今回は学習コーパスを検証していない | engine/model導入時に確認するまで重複不明 |
+| JVS（`whisper10` / `parallel100`） | 台本はJSUT由来で、JSUTは日本語の評価・学習で広く使われている | 全モデルで「重複不明・JSUT文の重複リスクあり」。絶対順位より同一モデル内のpaired差を優先 |
 
 devで設定を調整し、holdoutは条件を固定した後だけ使います。holdoutを見て調整した場合は
 独立な最終評価とは呼びません。FLEURSとJVNVのスコアをドメイン別にも確認し、

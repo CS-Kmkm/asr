@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -463,6 +464,293 @@ class ManifestScoreTests(unittest.TestCase):
         existing.write_bytes(b"")
         self.assertEqual(self.cli("--ref", "a", "--hyp", "a", "--output", str(existing))[0], 2)
         self.assertTrue(existing.exists())
+
+    def mixed(self) -> tuple[dict, Path]:
+        """Speech items with speakers and front-end telemetry, plus non-speech items."""
+        items = [
+            self.item("s1", "今日は3時に会議がありません", "ja-JP"),
+            self.item("s2", "1,000円ではない", "ja-JP"),
+            self.item("s3", "こんにちは", "ja-JP"),
+            self.item("n1", "", "ja-JP"),
+            self.item("n2", "  ", "ja-JP"),
+        ]
+        for item, speaker in zip(items, ("spk-a", "spk-a", "spk-b", None, None)):
+            item["speaker"] = speaker
+        for item in items[3:]:
+            item["source"] = "noise"
+        manifest = dict(self.manifest, name="mixed", items=items)
+        path = self.root / "manifests" / "mixed.json"
+        path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        passed = {"vad_passed": True, "vad_rejected": False, "voiced_ms": 900.0, "dsp_ms": 1.5,
+                  "applied_agc_gain": 2.0, "input_rms": 0.01, "output_rms": 0.05, "estimated_noise_floor": 0.0002}
+        rejected = dict(passed, vad_passed=False, vad_rejected=True, voiced_ms=40.0)
+        confidence = {"segment_count": 1, "mean_avg_logprob": -0.3, "min_avg_logprob": -0.3, "max_no_speech_prob": 0.1}
+        bench = {
+            "config": {"backend": "faster-whisper", "front_end": "quiet_whisper"},
+            "warm": {"samples": [
+                {"audio": "s1.wav", "text": "今日は3時に会議があります", "segment_metrics": confidence, **passed},
+                {"audio": "s2.wav", "text": "100円ではない", **passed},
+                {"audio": "s3.wav", "text": "", "wall_ms": 0.0, "duration_ms": 0.0, **rejected},
+                {"audio": "n1.wav", "text": "ご視聴ありがとうございました", **passed},
+                {"audio": "n2.wav", "text": "", **rejected},
+            ]},
+            # Cold samples never replace the first warm sample's text or telemetry.
+            "cold": {"samples": [{"audio": "s1.wav", "text": "", **rejected}]},
+        }
+        return bench, path
+
+    def score_mixed(self, bench: dict, path: Path) -> dict:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return score_asr.score_manifest(bench, score_asr.load_manifest(path), path, self.options())
+
+    def test_rows_carry_speaker_speech_flag_telemetry_and_retention(self) -> None:
+        bench, path = self.mixed()
+        rows = {row["id"]: row for row in self.score_mixed(bench, path)["rows"]}
+        s1 = rows["s1"]
+        self.assertEqual((s1["speaker"], s1["is_speech"], s1["hypothesis"]), ("spk-a", True, "今日は3時に会議があります"))
+        self.assertEqual({key: s1[key] for key in score_asr.FRONT_END_ROW_FIELDS},
+                         {"vad_passed": True, "vad_rejected": False, "voiced_ms": 900.0, "dsp_ms": 1.5, "applied_agc_gain": 2.0})
+        self.assertNotIn("input_rms", s1)
+        self.assertEqual(s1["segment_metrics"]["max_no_speech_prob"], 0.1)
+        self.assertEqual(s1["retention"], {"number_hits": 1, "number_total": 1, "negation_hits": 0, "negation_total": 1})
+        self.assertEqual(rows["s2"]["retention"], {"number_hits": 0, "number_total": 1, "negation_hits": 1, "negation_total": 1})
+        self.assertNotIn("segment_metrics", rows["s2"])
+        self.assertTrue(rows["s3"]["vad_rejected"])
+        for item_id in ("n1", "n2"):
+            self.assertFalse(rows[item_id]["is_speech"])
+            self.assertNotIn("speaker", rows[item_id])
+            self.assertNotIn("retention", rows[item_id])
+        # Items without telemetry or a speaker keep the earlier row shape.
+        plain = self.score()["rows"][0]
+        self.assertNotIn("speaker", plain)
+        self.assertNotIn("vad_rejected", plain)
+        self.assertTrue(plain["is_speech"])
+
+    def test_nonspeech_hallucinations_do_not_corrupt_speech_micro_cer(self) -> None:
+        bench, path = self.mixed()
+        result = self.score_mixed(bench, path)
+        overall = result["overall"]
+        # Speech only: s1 2/14, s2 1/9, s3 5/5 normalized; n1's 14 inserted characters are excluded.
+        self.assertEqual(overall["normalized"]["cer"], {"errors": 8, "ref_len": 28, "cer": 8 / 28, "empty_reference_files": 2})
+        self.assertEqual(overall["raw"]["cer"]["cer"], 9 / 29)
+        self.assertEqual(overall["speech"], {
+            "speech_item_count": 3, "vad_pass_count": 2, "vad_pass_rate": 2 / 3,
+            "false_rejection_count": 1, "false_rejection_rate": 1 / 3,
+            "empty_output_count": 1, "empty_output_rate": 1 / 3,
+            "e2e_cer": 8 / 28, "conditional_passed_cer": 3 / 23,
+        })
+        self.assertEqual(overall["nonspeech"], {
+            "nonspeech_item_count": 2, "nonspeech_vad_pass_count": 1, "nonspeech_vad_pass_rate": 0.5,
+            "nonspeech_hallucination_count": 1, "nonspeech_hallucination_rate": 0.5,
+        })
+        self.assertEqual(overall["retention"], {
+            "number_span_retention": 0.5, "number_hits": 1, "number_total": 2,
+            "negation_retention": 0.5, "negation_hits": 1, "negation_total": 2,
+        })
+        speech_group, noise_group = result["groups"]
+        self.assertEqual((speech_group["source"], noise_group["source"]), ("fixture", "noise"))
+        self.assertEqual(speech_group["normalized"]["cer"], {"errors": 8, "ref_len": 28, "cer": 8 / 28})
+        self.assertEqual(speech_group["speech"], overall["speech"])
+        self.assertEqual(speech_group["nonspeech"]["nonspeech_item_count"], 0)
+        self.assertIsNone(speech_group["nonspeech"]["nonspeech_hallucination_rate"])
+        # A non-speech-only group keeps the empty-reference convention.
+        self.assertEqual(noise_group["normalized"]["cer"], {"errors": 14, "ref_len": 0, "cer": 1.0})
+        self.assertEqual(noise_group["speech"]["speech_item_count"], 0)
+        for key in ("vad_pass_rate", "false_rejection_rate", "empty_output_rate", "e2e_cer", "conditional_passed_cer"):
+            self.assertIsNone(noise_group["speech"][key])
+        self.assertEqual(noise_group["nonspeech"]["nonspeech_hallucination_rate"], 0.5)
+        self.assertIsNone(noise_group["retention"]["number_span_retention"])
+
+    def test_speech_summary_edge_cases(self) -> None:
+        opts = self.options()
+        rows = [dict(score_asr._manifest_metrics("あいう", "", "ja-JP", opts), is_speech=True, hypothesis="", vad_rejected=True)]
+        speech = score_asr._aggregate_manifest(rows)["speech"]
+        self.assertEqual((speech["vad_pass_count"], speech["false_rejection_rate"]), (0, 1.0))
+        self.assertEqual(speech["e2e_cer"], 1.0)
+        self.assertIsNone(speech["conditional_passed_cer"])
+        # Punctuation-only output is still a hallucination; whitespace-only output is not.
+        for hypothesis, expected in (("。", 1), (" \n", 0)):
+            row = dict(score_asr._manifest_metrics("", hypothesis, "ja-JP", opts), is_speech=False, hypothesis=hypothesis)
+            self.assertEqual(score_asr._aggregate_manifest([row])["nonspeech"]["nonspeech_hallucination_count"], expected)
+        # Rows without the new fields (older callers) fall back to the reference length and edit counts.
+        legacy = [score_asr._manifest_metrics("", "x", "en-US", opts), score_asr._manifest_metrics("ab", "ab", "en-US", opts)]
+        aggregate = score_asr._aggregate_manifest(legacy)
+        self.assertEqual(aggregate["nonspeech"]["nonspeech_hallucination_count"], 1)
+        self.assertEqual(aggregate["speech"]["speech_item_count"], 1)
+        self.assertEqual(aggregate["speech"]["empty_output_count"], 0)
+        self.assertEqual(aggregate["normalized"]["cer"]["cer"], 0.0)
+
+    def test_number_and_negation_surface_extraction(self) -> None:
+        self.assertEqual(score_asr.number_spans("合計１，２３４．５円と12:30、3."), ["1234.5", "12:30", "3"])
+        self.assertEqual(score_asr.number_spans("1,000円と1000円と3,14と1,0000"), ["1000", "1000", "3,14", "1,0000"])
+        self.assertEqual(score_asr.number_spans("数字なし"), [])
+        self.assertEqual(score_asr.negation_markers("行かなかった。 食べ　ませんでした じゃない、ではない ない"),
+                         ["なかった", "ませんでした", "じゃない", "ではない", "ない"])
+        self.assertEqual(score_asr.negation_markers("行きません"), ["ません"])
+        self.assertEqual(score_asr.retention_counts("2と2と3", "2と3と3"),
+                         {"number_hits": 2, "number_total": 3, "negation_hits": 0, "negation_total": 0})
+        self.assertEqual(score_asr.retention_counts("ありません、ない", "ありませんでした"),
+                         {"number_hits": 0, "number_total": 0, "negation_hits": 0, "negation_total": 2})
+
+    def test_mixed_markdown_reports_speech_nonspeech_and_retention(self) -> None:
+        bench, path = self.mixed()
+        markdown = score_asr.render_manifest_markdown(self.score_mixed(bench, path))
+        self.assertIn("## Speech, non-speech and retention", markdown)
+        self.assertIn("| **overall** | 3 | 66.67 | 33.33 | 33.33 | 28.57 | 13.04 | 50.00 (1/2) | 50.00 (1/2) | 2 | 50.00 | 50.00 |",
+                      markdown)
+        self.assertIn("| noise / ja-JP | 0 | n/a | n/a | n/a | n/a | n/a | n/a (0/0) | n/a (0/0) | 2 | 50.00 | 50.00 |", markdown)
+
+    @staticmethod
+    def paired_row(item_id: str, errors: int, ref_len: int = 5, *, rejected: bool = False,
+                   speaker: str | None = None, speech: bool = True) -> dict:
+        row = {"id": item_id, "is_speech": speech, "vad_rejected": rejected,
+               "normalized": {"cer": {"errors": errors, "ref_len": ref_len, "cer": errors / ref_len if ref_len else 0.0}}}
+        if speaker is not None:
+            row["speaker"] = speaker
+        return row
+
+    def test_paired_utterance_comparison_and_constant_bootstrap(self) -> None:
+        current = [self.paired_row(f"u{i}", 1, 4) for i in range(10)]
+        baseline = [self.paired_row(f"u{i}", 0, 4) for i in range(10)]
+        current += [self.paired_row("only-current", 0), self.paired_row("noise", 3, 0, speech=False)]
+        baseline += [self.paired_row("only-baseline", 0), self.paired_row("noise", 0, 0, speech=False)]
+        utterance = score_asr.compare_paired(current, baseline)["utterance"]
+        self.assertEqual({key: utterance[key] for key in (
+            "paired_count", "current_only_count", "baseline_only_count", "improved_count", "worsened_count", "unchanged_count")},
+            {"paired_count": 10, "current_only_count": 1, "baseline_only_count": 1,
+             "improved_count": 0, "worsened_count": 10, "unchanged_count": 0})
+        self.assertEqual(utterance["normalized_cer_delta"], 0.25)
+        self.assertEqual(utterance["mean_per_utterance_cer_delta"], 0.25)
+        self.assertEqual(utterance["false_rejection_rate_delta"], 0.0)
+        self.assertEqual(utterance["bootstrap"], {
+            "normalized_cer_delta": {"ci_low": 0.25, "ci_high": 0.25, "b": 2000, "seed": 20261214},
+            "false_rejection_rate_delta": {"ci_low": 0.0, "ci_high": 0.0, "b": 2000, "seed": 20261214},
+        })
+        self.assertNotIn("speaker", score_asr.compare_paired(current, baseline))
+
+    def test_paired_bootstrap_is_seeded_and_follows_the_documented_protocol(self) -> None:
+        current, baseline = [], []
+        for i in range(24):
+            current.append(self.paired_row(f"u{i:02d}", i % 3, 6, rejected=i % 8 == 0))
+            baseline.append(self.paired_row(f"u{i:02d}", (i + 1) % 3, 6, rejected=i % 6 == 0))
+        first = score_asr.compare_paired(current, baseline)["utterance"]
+        second = score_asr.compare_paired(list(reversed(current)), baseline)["utterance"]
+        self.assertEqual(first, second)
+        for metric in ("normalized_cer_delta", "false_rejection_rate_delta"):
+            ci = first["bootstrap"][metric]
+            self.assertEqual((ci["b"], ci["seed"]), (score_asr.BOOTSTRAP_RESAMPLES, score_asr.BOOTSTRAP_SEED))
+            self.assertLess(ci["ci_low"], ci["ci_high"])
+            self.assertLessEqual(ci["ci_low"], first[metric])
+            self.assertGreaterEqual(ci["ci_high"], first[metric])
+        # B=2000 resamples of N utterances drawn with random.Random(20261214).choices, sorted by id;
+        # 2.5th/97.5th percentiles by linear interpolation.
+        units = sorted((row["id"], row["normalized"]["cer"]["errors"], int(row["vad_rejected"])) for row in current)
+        before = {row["id"]: (row["normalized"]["cer"]["errors"], int(row["vad_rejected"])) for row in baseline}
+        pairs = [(errors, rejected, *before[item_id]) for item_id, errors, rejected in units]
+        rng = random.Random(20261214)
+        deltas = []
+        for _ in range(2000):
+            sample = rng.choices(pairs, k=len(pairs))
+            deltas.append(sum(p[0] for p in sample) / (6 * len(sample)) - sum(p[2] for p in sample) / (6 * len(sample)))
+        deltas.sort()
+        rank = 1999 * 0.025
+        low = int(rank)
+        expected = deltas[low] + (deltas[low + 1] - deltas[low]) * (rank - low)
+        self.assertAlmostEqual(first["bootstrap"]["normalized_cer_delta"]["ci_low"], expected, places=12)
+
+    def test_paired_speaker_cluster_bootstrap(self) -> None:
+        current = [self.paired_row(f"a{i}", 0, speaker="a") for i in range(3)]
+        baseline = [self.paired_row(f"a{i}", 1, speaker="a") for i in range(3)]
+        current += [self.paired_row("b0", 1, speaker="b", rejected=True), self.paired_row("b1", 1, speaker="b")]
+        baseline += [self.paired_row("b0", 0, speaker="b"), self.paired_row("b1", 0, speaker="b")]
+        current += [self.paired_row("c0", 1, speaker="c"), self.paired_row("anonymous", 2)]
+        baseline += [self.paired_row("c0", 1, speaker="c"), self.paired_row("anonymous", 2)]
+        paired = score_asr.compare_paired(current, baseline)
+        self.assertEqual(paired["utterance"]["paired_count"], 7)
+        speaker = paired["speaker"]
+        self.assertEqual({key: speaker[key] for key in (
+            "speaker_count", "unattributed_count", "improved_speakers", "worsened_speakers", "unchanged_speakers")},
+            {"speaker_count": 3, "unattributed_count": 1, "improved_speakers": 1, "worsened_speakers": 1, "unchanged_speakers": 1})
+        self.assertAlmostEqual(speaker["normalized_cer_delta"], 3 / 30 - 4 / 30)
+        self.assertAlmostEqual(speaker["false_rejection_rate_delta"], 1 / 6)
+        self.assertEqual(set(speaker["per_speaker"]), {"a", "b", "c"})
+        self.assertAlmostEqual(speaker["per_speaker"]["a"]["normalized_cer_delta"], -0.2)
+        self.assertEqual(speaker["per_speaker"]["b"]["paired_count"], 2)
+        self.assertEqual(speaker["per_speaker"]["b"]["false_rejection_rate_delta"], 0.5)
+        self.assertEqual(speaker["per_speaker"]["c"]["normalized_cer_delta"], 0.0)
+        cer_ci = speaker["bootstrap"]["normalized_cer_delta"]
+        frr_ci = speaker["bootstrap"]["false_rejection_rate_delta"]
+        self.assertEqual((cer_ci["b"], cer_ci["seed"], frr_ci["b"], frr_ci["seed"]), (2000, 20261214, 2000, 20261214))
+        # Pooling whole speakers keeps every resample within the per-speaker extremes.
+        self.assertTrue(-0.2 - 1e-12 <= cer_ci["ci_low"] <= cer_ci["ci_high"] <= 0.2 + 1e-12)
+        self.assertTrue(0.0 <= frr_ci["ci_low"] <= frr_ci["ci_high"] <= 0.5)
+        self.assertEqual(score_asr.compare_paired(current, baseline), paired)
+
+    def test_baseline_with_rows_adds_paired_comparison_and_markdown(self) -> None:
+        bench, path = self.mixed()
+        result = self.score_mixed(bench, path)
+        previous = copy.deepcopy(result)
+        for row in previous["rows"]:
+            if row["id"] == "s3":
+                row["vad_rejected"] = False
+                row["normalized"]["cer"].update(errors=1, cer=0.2)
+        comparison = score_asr.compare_baseline(result, previous)
+        utterance = comparison["paired"]["utterance"]
+        self.assertEqual((utterance["paired_count"], utterance["worsened_count"], utterance["unchanged_count"]), (3, 1, 2))
+        self.assertAlmostEqual(utterance["normalized_cer_delta"], 8 / 28 - 4 / 28)
+        self.assertAlmostEqual(utterance["false_rejection_rate_delta"], 1 / 3)
+        self.assertEqual(comparison["paired"]["speaker"]["speaker_count"], 2)
+        self.assertEqual(comparison["overall"]["normalized"]["cer"], 0)
+        markdown = score_asr.render_baseline_markdown(comparison)
+        self.assertIn("### Paired speech items", markdown)
+        self.assertIn("utterances: 3 paired; improved 0, worsened 1, unchanged 2", markdown)
+        self.assertIn("B=2000, seed=20261214", markdown)
+        self.assertIn("speaker cluster bootstrap", markdown)
+
+    def test_legacy_baselines_without_rows_still_compare(self) -> None:
+        bench, path = self.mixed()
+        result = self.score_mixed(bench, path)
+        legacy = copy.deepcopy(result)
+        del legacy["rows"]
+        for aggregate in [legacy["overall"], *legacy["groups"]]:
+            for key in ("speech", "nonspeech", "retention"):
+                del aggregate[key]
+        comparison = score_asr.compare_baseline(result, legacy)
+        self.assertNotIn("paired", comparison)
+        self.assertEqual(comparison["overall"]["normalized"]["cer"], 0)
+        self.assertNotIn("Paired speech items", score_asr.render_baseline_markdown(comparison))
+        legacy["rows"] = None
+        self.assertNotIn("paired", score_asr.compare_baseline(result, legacy))
+
+    def test_malformed_baseline_rows_raise_value_error_and_exit_two(self) -> None:
+        bench, path = self.mixed()
+        result = self.score_mixed(bench, path)
+        bench_path = self.root / "mixed-bench.json"
+        bench_path.write_text(json.dumps(bench, ensure_ascii=False), encoding="utf-8")
+        baseline_path = self.root / "bad-rows.json"
+        cases = []
+        for mutate in (
+            lambda data: data.update(rows={}),
+            lambda data: data["rows"].append("bad"),
+            lambda data: data["rows"].append({"id": "s1", "normalized": data["rows"][0]["normalized"]}),
+            lambda data: data["rows"][0].pop("id"),
+            lambda data: data["rows"][0].pop("normalized"),
+            lambda data: data["rows"][0]["normalized"].update(cer=None),
+            lambda data: data["rows"][0]["normalized"]["cer"].update(errors=-1),
+            lambda data: data["rows"][0]["normalized"]["cer"].update(ref_len=1.5),
+        ):
+            data = copy.deepcopy(result)
+            mutate(data)
+            cases.append(data)
+        for data in cases:
+            with self.subTest(rows=data["rows"]):
+                with self.assertRaisesRegex(ValueError, "baseline score JSON has invalid rows"):
+                    score_asr.compare_baseline(result, data)
+                baseline_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                status, _, stderr = self.cli("--bench", str(bench_path), "--manifest", str(path), "--baseline", str(baseline_path))
+                self.assertEqual(status, 2)
+                self.assertIn("baseline score JSON has invalid rows", stderr)
+                self.assertNotIn("Traceback", stderr)
 
     def test_invalid_cli_and_existing_pair_bench_defaults(self) -> None:
         for flags in (("--manifest", str(self.path)), ("--csv", "new.csv"), ("--baseline", "old.json"), ("--bench", "x")):

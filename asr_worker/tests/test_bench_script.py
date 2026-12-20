@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
+import math
 import os
+import struct
 import sys
 import unittest
 import tempfile
+import wave
 
 from asr_worker.tests.support import IsolatedWorkerTestCase
 from pathlib import Path
@@ -708,6 +713,227 @@ class ManifestBenchTests(IsolatedWorkerTestCase):
                 result = json.loads(output.read_text(encoding="utf-8"))
                 self.assertEqual(result["config"]["language_source"], expected)
                 self.assertNotIn("manifest", result["config"])
+
+
+def _write_pcm16(path: Path, samples: list[float], rate: int = 16_000) -> Path:
+    with wave.open(str(path), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(rate)
+        stream.writeframes(struct.pack(f"<{len(samples)}h", *(round(max(-1.0, min(1.0, s)) * 32767) for s in samples)))
+    return path
+
+
+def _tone(seconds: float, frequency: float, rms: float, rate: int = 16_000) -> list[float]:
+    amplitude = rms * math.sqrt(2.0)
+    return [math.sin(2.0 * math.pi * frequency * i / rate) * amplitude for i in range(int(seconds * rate))]
+
+
+class FrontEndTests(IsolatedWorkerTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        silence = [0.0] * 3_200
+        self.speech = _write_pcm16(self.root / "speech.wav", silence + _tone(0.5, 300.0, 0.05) + silence)
+        self.silence = _write_pcm16(self.root / "silence.wav", [0.0] * 8_000)
+        # Mains hum below the app's voice floor even after the maximum automatic gain.
+        self.hum = _write_pcm16(self.root / "hum.wav", _tone(0.5, 60.0, 0.003))
+
+    def run_front_end(self, *flags: str) -> tuple[dict, list]:
+        sessions: list = []
+
+        class Session:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.env = kwargs.get("env")
+                self.requests: list[dict] = []
+                self.rates: list[int] = []
+                sessions.append(self)
+
+            def __enter__(self) -> "Session":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def request(self, request: dict) -> tuple[dict, float]:
+                self.requests.append(request)
+                if request["command"] == "transcribe":
+                    with wave.open(request["audio_path"], "rb") as stream:
+                        self.rates.append(stream.getframerate())
+                    segments = [{"start": 0.0, "end": 1.0, "speaker": None, "text": "spoken", "avg_logprob": -0.5, "no_speech_prob": 0.25},
+                                {"start": 1.0, "end": 2.0, "speaker": None, "text": "", "avg_logprob": -1.5}]
+                    return {"text": "spoken", "duration_ms": 12.0, "segments": segments}, 30.0
+                if request["command"] == "health":
+                    return {"health": {"backend": "faster-whisper", "device": "cpu", "computeType": "int8"}}, 1.0
+                return {"model": "mock"}, 5.0
+
+        args = bench_asr.parse_args(["--backend", "faster-whisper", "--repeat", "2", "--cold-runs", "1", *flags])
+        with patch.object(bench_asr, "WorkerSession", Session):
+            report = bench_asr.run_benchmark(args, [self.speech, self.silence, self.hum])
+        return report, sessions
+
+    def test_rejected_items_never_reach_the_worker_and_passed_items_get_processed_audio(self) -> None:
+        report, sessions = self.run_front_end("--front-end", "normal")
+        cold, warm = sessions
+        transcribed = [r["audio_path"] for s in sessions for r in s.requests if r["command"] == "transcribe"]
+        self.assertEqual([len([r for r in s.requests if r["command"] == "transcribe"]) for s in sessions], [1, 2])
+        for path in transcribed:
+            self.assertNotEqual(Path(path), self.speech)
+            self.assertTrue(Path(path).name.endswith("speech.wav"))
+            # The processed audio lived only for the run.
+            self.assertFalse(Path(path).exists())
+        self.assertEqual(cold.rates + warm.rates, [16_000] * 3)
+
+        samples = report["warm"]["samples"]
+        self.assertEqual([Path(s["audio"]) for s in samples], [self.speech] * 2 + [self.silence] * 2 + [self.hum] * 2)
+        for sample in samples[:2]:
+            self.assertEqual(sample["text"], "spoken")
+            self.assertEqual((sample["vad_passed"], sample["vad_rejected"]), (True, False))
+            self.assertGreaterEqual(sample["voiced_ms"], 400.0)
+            self.assertGreaterEqual(sample["dsp_ms"], 0.0)
+            self.assertGreater(sample["applied_agc_gain"], 0.0)
+            self.assertTrue(set(bench_asr.FRONT_END_FIELDS) <= set(sample))
+            self.assertEqual(sample["segment_metrics"], {
+                "segment_count": 2, "mean_avg_logprob": -1.0, "min_avg_logprob": -1.5, "max_no_speech_prob": 0.25})
+        for sample in samples[2:]:
+            self.assertEqual({key: sample[key] for key in ("text", "wall_ms", "duration_ms", "vad_passed", "vad_rejected")},
+                             {"text": "", "wall_ms": 0.0, "duration_ms": 0.0, "vad_passed": False, "vad_rejected": True})
+            self.assertNotIn("segment_metrics", sample)
+        self.assertEqual([s["vad_rejected"] for s in report["cold"]["samples"]], [False, True, True])
+
+        # Rejected items' zero timings are not latencies.
+        self.assertEqual(report["warm"]["wall_ms"]["count"], 2)
+        self.assertEqual(report["warm"]["wall_ms"]["min"], 30.0)
+        self.assertEqual(report["warm"]["duration_ms"]["min"], 12.0)
+        self.assertEqual(report["cold"]["wall_ms"]["count"], 1)
+        self.assertEqual(report["warm"]["vad"], {"passed": 2, "rejected": 4})
+        self.assertEqual(report["cold"]["vad"], {"passed": 1, "rejected": 2})
+        config = report["config"]
+        self.assertEqual((config["front_end"], config["front_end_sample_rate"]), ("normal", 16_000))
+        self.assertEqual(config["audio"], [str(self.speech), str(self.silence), str(self.hum)])
+        markdown = bench_asr.render_markdown(report)
+        self.assertIn("front end: `normal` at 16000 Hz", markdown)
+        self.assertIn("front-end VAD (warm samples): 2 passed, 4 rejected", markdown)
+
+    def test_rejected_items_skip_idle_preview_and_health_requests(self) -> None:
+        class RejectingFrontEnd:
+            def prepare(self, audio: Path) -> tuple[Path, dict]:
+                return audio, {"vad_passed": False, "vad_rejected": True, "voiced_ms": 0.0, "dsp_ms": 0.1,
+                               "applied_agc_gain": 1.0, "input_rms": 0.0, "output_rms": 0.0, "estimated_noise_floor": None}
+
+        class Session:
+            requests: list = []
+
+            def request(self, request: dict) -> tuple[dict, float]:
+                raise AssertionError(f"unexpected worker request {request}")
+
+        sleeps: list[float] = []
+        conditions = bench_asr.RequestConditions(language="ja-JP", idle_gap_s=1.0, live=bench_asr.LivePreviewLoad(recording_s=0.5),
+                                                 item_languages={Path("rejected.wav"): "ja-JP"})
+        with patch.object(bench_asr, "_sleep", sleeps.append), \
+                patch.object(bench_asr, "simulate_live_preview", side_effect=AssertionError("preview")):
+            records = bench_asr.run_transcribe_loop(Session(), [Path("rejected.wav")], 3, conditions, True,
+                                                    front_end=RejectingFrontEnd())
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(records), 3)
+        for record in records:
+            self.assertEqual((record["audio"], record["text"], record["wall_ms"], record["duration_ms"], record["language"]),
+                             ("rejected.wav", "", 0.0, 0.0, "ja-JP"))
+            self.assertTrue(record["vad_rejected"])
+            self.assertNotIn("device", record)
+            self.assertNotIn("live_drain_ms", record)
+
+    def test_no_front_end_keeps_the_existing_result_shape(self) -> None:
+        with patch.object(bench_asr, "load_front_end_module", side_effect=AssertionError("not needed")):
+            report, sessions = self.run_front_end()
+        self.assertEqual([len([r for r in s.requests if r["command"] == "transcribe"]) for s in sessions], [3, 6])
+        self.assertEqual([r["audio_path"] for r in sessions[0].requests if r["command"] == "transcribe"],
+                         [str(self.speech), str(self.silence), str(self.hum)])
+        for key in ("front_end", "front_end_sample_rate", "worker_env"):
+            self.assertNotIn(key, report["config"])
+        self.assertNotIn("vad", report["warm"])
+        for sample in report["warm"]["samples"]:
+            self.assertFalse(set(bench_asr.FRONT_END_FIELDS) & set(sample))
+        self.assertNotIn("front end", bench_asr.render_markdown(report))
+
+    def test_front_end_rate_follows_the_backend_and_choices_are_validated(self) -> None:
+        self.assertEqual(bench_asr.front_end_sample_rate("faster-whisper"), 16_000)
+        self.assertEqual(bench_asr.front_end_sample_rate("mock"), 24_000)
+        self.assertEqual(bench_asr.parse_args([]).front_end, "none")
+        for profile in bench_asr.FRONT_ENDS:
+            self.assertEqual(bench_asr.parse_args(["--front-end", profile]).front_end, profile)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            bench_asr.parse_args(["--front-end", "unknown"])
+        with self.assertRaises(bench_asr.BenchError):
+            bench_asr.FrontEnd("none", self.root, 16_000)
+        front_end = bench_asr.FrontEnd("quiet_whisper", self.root, 24_000)
+        path, metrics = front_end.prepare(self.speech)
+        self.assertEqual(path.parent, self.root)
+        with wave.open(str(path), "rb") as stream:
+            self.assertEqual((stream.getframerate(), stream.getnchannels()), (24_000, 1))
+        self.assertEqual(set(metrics), set(bench_asr.FRONT_END_FIELDS))
+        self.assertTrue(metrics["vad_passed"])
+        # Each input is processed once per run, however often it repeats.
+        again, _ = front_end.prepare(self.speech)
+        self.assertEqual(again, path)
+        broken = self.root / "broken.wav"
+        broken.write_bytes(b"not a wav")
+        with self.assertRaisesRegex(bench_asr.BenchError, "could not process"):
+            front_end.prepare(broken)
+
+
+class WorkerEnvOptionTests(IsolatedWorkerTestCase):
+    def test_valid_settings_reach_the_worker_and_the_result(self) -> None:
+        envs: list = []
+
+        class Session(TimedSession):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(FakeClock(), {})
+                envs.append(kwargs["env"])
+
+        flags = ["--worker-env", "ASR_WHISPER_NO_SPEECH_THRESHOLD=0.4", "--worker-env", "ASR_DEVICE=cpu",
+                 "--worker-env", "ASR_WHISPER_SEGMENT_METRICS=1", "--worker-env", "ASR_EXTRA=a=b"]
+        with patch.dict(os.environ, {"ASR_DEVICE": "cuda"}), patch.object(bench_asr, "WorkerSession", Session):
+            report = bench_asr.run_benchmark(bench_asr.parse_args(["--repeat", "1", *flags]), [Path("audio.wav")])
+        self.assertEqual(len(envs), 2)
+        for env in envs:
+            self.assertEqual(env["ASR_WHISPER_NO_SPEECH_THRESHOLD"], "0.4")
+            self.assertEqual(env["ASR_DEVICE"], "cpu")
+            self.assertEqual(env["ASR_EXTRA"], "a=b")
+            self.assertEqual(env["ASR_WORKER_BACKEND"], "mock")
+        expected = {"ASR_DEVICE": "cpu", "ASR_EXTRA": "a=b", "ASR_WHISPER_NO_SPEECH_THRESHOLD": "0.4",
+                    "ASR_WHISPER_SEGMENT_METRICS": "1"}
+        self.assertEqual(report["config"]["worker_env"], expected)
+        self.assertEqual(list(report["config"]["worker_env"]), sorted(expected))
+        self.assertEqual(report["config"]["device_policy"], "cpu")
+        self.assertIn("worker env: `ASR_DEVICE=cpu`", bench_asr.render_markdown(report))
+
+    def test_whisper_profile_stays_explicit_alongside_worker_env(self) -> None:
+        args = bench_asr.parse_args(["--backend", "faster-whisper", "--whisper-profile", "greedy",
+                                     "--worker-env", "ASR_WHISPER_LOG_PROB_THRESHOLD=-1"])
+        env = bench_asr.worker_env(args)
+        self.assertEqual(env["ASR_WHISPER_DECODE_PROFILE"], "greedy")
+        self.assertEqual(env["ASR_WHISPER_LOG_PROB_THRESHOLD"], "-1")
+
+    def test_invalid_settings_are_rejected_before_starting_the_worker(self) -> None:
+        for value in ("ASR_DEVICE", "asr_device=cpu", "PATH=/tmp", "ASR_=x", "ASR_OPENAI_API_KEY=x", "ASR_AUTH_TOKEN=x",
+                      "ASR_CLIENT_SECRET=x", "ASR_DB_PASSWORD=x", "ASR_WORKER_BACKEND=mock", "ASR_WHISPER_DECODE_PROFILE=fast",
+                      "ASR-DEVICE=cpu", "=cpu"):
+            with self.subTest(value=value), patch.object(bench_asr, "WorkerSession") as session:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    bench_asr.main(["--smoke", "--worker-env", value])
+                session.assert_not_called()
+        with patch.object(bench_asr, "WorkerSession") as session, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            status = bench_asr.main(["--smoke", "--worker-env", "ASR_DEVICE=cpu", "--worker-env", "ASR_DEVICE=cuda"])
+        self.assertEqual(status, 1)
+        self.assertIn("ASR_DEVICE is given more than once", stderr.getvalue())
+        session.assert_not_called()
+        # Settings built without argparse are validated the same way.
+        for value in ("ASR_SERVICE_API_KEY=x", "ASR_WORKER_BACKEND=mock", "nonsense"):
+            with self.subTest(value=value), self.assertRaises(bench_asr.BenchError):
+                bench_asr.worker_env(argparse.Namespace(backend="mock", worker_env=[value]))
 
 
 if __name__ == "__main__":

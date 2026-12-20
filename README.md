@@ -77,6 +77,11 @@ replaced. The overlay names the chosen route for a moment; a Smart edit
 reports that Ctrl+Z in the app undoes it. The other mode shortcuts and
 hold/toggle behave as before, and automatic voice mode takes precedence.
 
+**Quiet / whisper mode**（小声・囁きモード、Settings → Input、既定はオフ）は、小声や囁き声向けに
+ゲイン・ノイズ抑制・発話検出をこのPC上で調整します。音声の送信先やモデルは変わりません。オフでは通常モードの処理は従来どおりです。
+騒がしい場所では息や衣擦れの音を拾いやすくなります。評価結果と制限は
+[小声・囁き声の研究ノート](docs/whisper_speech_research.md)を参照してください。
+
 Audio is deleted after processing by default. Transcript history is optional and
 stored in the application SQLite database. Logs and status events must never
 contain transcript, audio, window-title, or clipboard content.
@@ -612,6 +617,7 @@ Full usage and Phase 0 gate criteria are documented in
 - [docs/worker_protocol.md](docs/worker_protocol.md) — ワーカープロトコル
 - [docs/tasks/README.md](docs/tasks/README.md) — 現在の作業と過去の契約
 - [docs/incidents/](docs/incidents/) — 障害調査と根拠
+- [docs/whisper_speech_research.md](docs/whisper_speech_research.md) — 小声・囁き声の研究ノート（#113）
 
 ## Privacy and limitations
 
@@ -652,6 +658,8 @@ Full usage and Phase 0 gate criteria are documented in
   a failed part or incomplete coverage falls back to transcribing the whole
   recording. It sends no audio to a cloud provider and records only a
   content-free `asr_incremental` metric (used, or a fixed fallback reason).
+  With Quiet / whisper mode also on, the pause detection for these parts still
+  uses the Normal mode energy threshold.
 - Settings > AI text correction "Speculative correction (experimental)" (off by
   default) applies only to Dictate with AI correction on and a live preview
   that showed text. After stop (never while recording), it sends the last

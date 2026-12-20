@@ -256,6 +256,32 @@ def _install_fake_faster_whisper() -> dict[str, types.ModuleType]:
     return {"faster_whisper": fake_fw, "ctranslate2": fake_ct2}
 
 
+class _MetricSegment(_FakeSegment):
+    def __init__(self, start: float, end: float, text: str, avg_logprob: object, no_speech_prob: object) -> None:
+        super().__init__(start, end, text)
+        self.avg_logprob = avg_logprob
+        self.no_speech_prob = no_speech_prob
+
+
+class _MetricWhisperModel(_FakeWhisperModel):
+    """Segments carry faster-whisper's confidence attributes, some unusable."""
+
+    def transcribe(self, audio_path, language=None, hotwords=None, **kwargs):  # noqa: ANN001
+        super().transcribe(audio_path, language=language, hotwords=hotwords, **kwargs)
+        segments = [
+            _MetricSegment(0.0, 1.5, " Hello", -0.25, 0.125),
+            _MetricSegment(1.5, 3.0, " world", -1, True),
+            _MetricSegment(3.0, 3.5, "", float("nan"), "0.5"),
+        ]
+        return iter(segments), types.SimpleNamespace(language="en")
+
+
+def _install_fake_faster_whisper_with_metrics() -> dict[str, types.ModuleType]:
+    modules = _install_fake_faster_whisper()
+    modules["faster_whisper"].WhisperModel = _MetricWhisperModel  # type: ignore[attr-defined]
+    return modules
+
+
 BUILTIN_REPO = "Systran/faster-whisper-tiny"
 
 
@@ -602,6 +628,81 @@ class TranscribeWithFakeModuleTests(IsolatedWorkerTestCase):
                 FasterWhisperBackend()
         self.assertEqual(caught.exception.code, "invalid_decode_profile")
         self.assertIn("standard, fast, or greedy", str(caught.exception))
+
+    def test_unset_or_empty_research_overrides_leave_options_and_segments_unchanged(self) -> None:
+        for environment in ({}, {"ASR_WHISPER_NO_SPEECH_THRESHOLD": "", "ASR_WHISPER_LOG_PROB_THRESHOLD": " ",
+                                 "ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT": "", "ASR_WHISPER_SEGMENT_METRICS": ""}):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment), \
+                    patch.dict(sys.modules, _install_fake_faster_whisper_with_metrics()):
+                backend = FasterWhisperBackend()
+                self.assertEqual(backend.decode_options(None), {})
+                self.assertEqual(backend.decode_options("greedy"), {"beam_size": 1, "best_of": 1})
+                backend.load("4bit")
+                text, segments = backend.transcribe(Path("audio.wav"), "dictionary", "ja-JP")
+                self.assertEqual(_FakeWhisperModel.last_transcribe_kwargs,
+                                 {"audio_path": "audio.wav", "language": "ja", "hotwords": "dictionary"})
+                self.assertEqual(text, "Hello world")
+                self.assertEqual(segments, [
+                    {"start": 0.0, "end": 1.5, "speaker": None, "text": " Hello"},
+                    {"start": 1.5, "end": 3.0, "speaker": None, "text": " world"},
+                    {"start": 3.0, "end": 3.5, "speaker": None, "text": ""},
+                ])
+                for segment in segments:
+                    self.assertEqual(list(segment), ["start", "end", "speaker", "text"])
+
+    def test_valid_research_overrides_reach_every_decode_request(self) -> None:
+        environment = {"ASR_WHISPER_NO_SPEECH_THRESHOLD": "0.35", "ASR_WHISPER_LOG_PROB_THRESHOLD": "-0.8",
+                       "ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT": "False", "ASR_WHISPER_DECODE_PROFILE": "fast"}
+        with patch.dict(os.environ, environment), patch.dict(sys.modules, _install_fake_faster_whisper()):
+            backend = FasterWhisperBackend()
+            backend.load("4bit")
+            backend.transcribe(Path("audio.wav"), None, "ja-JP")
+            final = dict(_FakeWhisperModel.last_transcribe_kwargs)
+            backend.transcribe(Path("audio.wav"), None, "ja-JP", "greedy")
+            preview = dict(_FakeWhisperModel.last_transcribe_kwargs)
+        self.assertEqual(final, {"audio_path": "audio.wav", "language": "ja", "hotwords": None, "beam_size": 1,
+                                 "vad_filter": True, "no_speech_threshold": 0.35, "log_prob_threshold": -0.8,
+                                 "condition_on_previous_text": False})
+        self.assertEqual(preview, {**final, "best_of": 1})
+        for value, expected in (("0", False), ("1", True), ("TRUE", True), (" false ", False)):
+            with self.subTest(value=value), patch.dict(os.environ, {"ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT": value}):
+                self.assertEqual(FasterWhisperBackend().decode_options(None), {"condition_on_previous_text": expected})
+        for value, expected in (("0", 0.0), ("1", 1.0), ("0.6", 0.6)):
+            with self.subTest(value=value), patch.dict(os.environ, {"ASR_WHISPER_NO_SPEECH_THRESHOLD": value}):
+                self.assertEqual(FasterWhisperBackend().decode_options(None), {"no_speech_threshold": expected})
+        with patch.dict(os.environ, {"ASR_WHISPER_LOG_PROB_THRESHOLD": "-3"}):
+            self.assertEqual(FasterWhisperBackend().decode_options(None), {"log_prob_threshold": -3.0})
+
+    def test_invalid_research_overrides_are_rejected_before_loading(self) -> None:
+        for name, value in (
+            ("ASR_WHISPER_NO_SPEECH_THRESHOLD", "-0.1"), ("ASR_WHISPER_NO_SPEECH_THRESHOLD", "1.5"),
+            ("ASR_WHISPER_NO_SPEECH_THRESHOLD", "nan"), ("ASR_WHISPER_NO_SPEECH_THRESHOLD", "high"),
+            ("ASR_WHISPER_LOG_PROB_THRESHOLD", "inf"), ("ASR_WHISPER_LOG_PROB_THRESHOLD", "-inf"),
+            ("ASR_WHISPER_LOG_PROB_THRESHOLD", "nan"), ("ASR_WHISPER_LOG_PROB_THRESHOLD", "low"),
+            ("ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT", "yes"), ("ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT", "2"),
+        ):
+            with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                with self.assertRaises(BackendError) as caught:
+                    FasterWhisperBackend()
+                self.assertEqual(caught.exception.code, "invalid_decode_option")
+                self.assertIn(name, caught.exception.message)
+
+    def test_segment_metrics_are_attached_only_when_enabled(self) -> None:
+        plain = [{"start": 0.0, "end": 1.5, "speaker": None, "text": " Hello"},
+                 {"start": 1.5, "end": 3.0, "speaker": None, "text": " world"},
+                 {"start": 3.0, "end": 3.5, "speaker": None, "text": ""}]
+        # Booleans, strings and non-finite values are never reported as metrics.
+        enabled = [{**plain[0], "avg_logprob": -0.25, "no_speech_prob": 0.125},
+                   {**plain[1], "avg_logprob": -1.0}, plain[2]]
+        for flag, expected in (("1", enabled), ("0", plain), ("true", plain)):
+            with self.subTest(flag=flag), patch.dict(os.environ, {"ASR_WHISPER_SEGMENT_METRICS": flag}), \
+                    patch.dict(sys.modules, _install_fake_faster_whisper_with_metrics()):
+                backend = FasterWhisperBackend()
+                backend.load("4bit")
+                self.assertEqual(list(backend.transcribe_segments(Path("audio.wav"), None)), expected)
+                text, segments = backend.transcribe(Path("audio.wav"), None)
+                self.assertEqual(text, "Hello world")
+                self.assertEqual(segments, expected)
 
     def test_regional_locale_uses_supported_base_language(self) -> None:
         backend = FasterWhisperBackend()

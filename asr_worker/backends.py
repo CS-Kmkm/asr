@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import math
 import mimetypes
 import os
 import time
@@ -643,6 +644,47 @@ def _cancel_stopping_criteria(backend: ProgressReporting) -> Any:
     return StoppingCriteriaList([_CancelCriteria()])
 
 
+def whisper_decode_overrides() -> dict[str, Any]:
+    """faster-whisper threshold options set explicitly in the environment.
+
+    Unset or empty variables add nothing, so the library defaults stay in
+    effect; any other value must be valid or the backend refuses to start.
+    """
+    options: dict[str, Any] = {}
+
+    def setting(name: str) -> str | None:
+        value = os.environ.get(name, "").strip()
+        return value or None
+
+    def number(name: str) -> float:
+        try:
+            return float(os.environ[name].strip())
+        except ValueError:
+            return math.nan
+
+    if setting("ASR_WHISPER_NO_SPEECH_THRESHOLD") is not None:
+        value = number("ASR_WHISPER_NO_SPEECH_THRESHOLD")
+        if not (math.isfinite(value) and 0.0 <= value <= 1.0):
+            raise BackendError(
+                "invalid_decode_option", "ASR_WHISPER_NO_SPEECH_THRESHOLD must be a number from 0 to 1"
+            )
+        options["no_speech_threshold"] = value
+    if setting("ASR_WHISPER_LOG_PROB_THRESHOLD") is not None:
+        value = number("ASR_WHISPER_LOG_PROB_THRESHOLD")
+        if not math.isfinite(value):
+            raise BackendError("invalid_decode_option", "ASR_WHISPER_LOG_PROB_THRESHOLD must be a finite number")
+        options["log_prob_threshold"] = value
+    condition = setting("ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT")
+    if condition is not None:
+        flags = {"1": True, "true": True, "0": False, "false": False}
+        if condition.lower() not in flags:
+            raise BackendError(
+                "invalid_decode_option", "ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXT must be 0, 1, true, or false"
+            )
+        options["condition_on_previous_text"] = flags[condition.lower()]
+    return options
+
+
 class FasterWhisperBackend(ProgressReporting):
     backend_name = "faster-whisper"
 
@@ -661,6 +703,9 @@ class FasterWhisperBackend(ProgressReporting):
         self.decode_profile = os.environ.get("ASR_WHISPER_DECODE_PROFILE", "standard").strip().lower()
         if self.decode_profile not in {"standard", "fast", "greedy"}:
             raise BackendError("invalid_decode_profile", "ASR_WHISPER_DECODE_PROFILE must be standard, fast, or greedy")
+        self.decode_overrides = whisper_decode_overrides()
+        # Research telemetry only: the app protocol's segments stay unchanged.
+        self.segment_metrics = os.environ.get("ASR_WHISPER_SEGMENT_METRICS") == "1"
 
     def load(self, quantization: str) -> None:
         if quantization not in QUANTIZATIONS:
@@ -817,6 +862,14 @@ class FasterWhisperBackend(ProgressReporting):
                             "speaker": None,
                             "text": str(segment.text),
                         }
+                        if self.segment_metrics:
+                            for key in ("avg_logprob", "no_speech_prob"):
+                                metric = getattr(segment, key, None)
+                                if (
+                                    isinstance(metric, (int, float)) and not isinstance(metric, bool)
+                                    and math.isfinite(float(metric))
+                                ):
+                                    value[key] = float(metric)
                         emitted = True
                         yield value
                     return
@@ -848,13 +901,15 @@ class FasterWhisperBackend(ProgressReporting):
         the ``greedy`` profile changes only beam_size to 1, leaving VAD off. A
         ``greedy`` request (live preview only) switches beam search and
         best-of sampling to a single candidate and changes nothing else, so
-        VAD and every other option stay as the profile sets them.
+        VAD and every other option stay as the profile sets them. Threshold
+        overrides from the environment (research runs) apply only when set.
         """
         options: dict[str, Any] = {}
         if self.decode_profile in {"fast", "greedy"}:
             options["beam_size"] = 1
         if self.decode_profile == "fast":
             options["vad_filter"] = True
+        options.update(self.decode_overrides)
         if decoding == GREEDY_DECODING:
             options.update(beam_size=1, best_of=1)
         return options

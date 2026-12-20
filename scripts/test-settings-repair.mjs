@@ -119,6 +119,18 @@ test("the speculative correction opt-in is named by its settings label", async (
   assert.doesNotMatch(text, /speculativeCorrection/);
 });
 
+test("the quiet mode opt-in is named by its settings label", async () => {
+  const { render } = fixture({
+    status: async () => ["quietMode"],
+    persist: async () => [],
+  });
+  render();
+  await flush();
+  const { text } = render();
+  assert.match(text, /Quiet \/ whisper mode/);
+  assert.doesNotMatch(text, /quietMode/);
+});
+
 test("fields with side effects name what saving the value in use does", async () => {
   const { render } = fixture({
     status: async () => ["deleteAudioAfterProcessing", "autoStart", "futureSetting"],

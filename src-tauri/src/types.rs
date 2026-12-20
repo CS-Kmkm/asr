@@ -173,6 +173,11 @@ pub struct Settings {
     pub input_gain_percent: u16,
     #[serde(default = "default_automatic_gain")]
     pub automatic_gain: bool,
+    /// Opt-in quiet/whisper capture profile: percentile noise floor, gentle
+    /// noise suppression, SNR-capped extended gain and a whisper-aware VAD.
+    /// Off by default, which keeps the normal DSP and energy VAD unchanged.
+    #[serde(default)]
+    pub quiet_mode: bool,
     pub model_id: Option<String>,
     #[serde(default = "default_model_quantization")]
     pub model_quantization: String,
@@ -530,6 +535,7 @@ impl Default for Settings {
             noise_suppression: default_noise_suppression(),
             input_gain_percent: default_input_gain_percent(),
             automatic_gain: default_automatic_gain(),
+            quiet_mode: false,
             model_id: None,
             model_quantization: default_model_quantization(),
             asr_backend: default_asr_backend(),
@@ -906,6 +912,25 @@ mod tests {
         assert!(!Settings::default().smart_dictate_edit);
         assert_eq!(settings.decision_model, "Cloudflare/clef-flash");
         assert_eq!(settings.decision_quantization, "4bit");
+    }
+
+    #[test]
+    fn quiet_mode_is_opt_in_and_absent_from_legacy_settings() {
+        assert!(!Settings::default().quiet_mode);
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["quietMode"], false);
+        assert!(value.get("quiet_mode").is_none());
+        let legacy: Settings = serde_json::from_str(
+            r#"{"setupComplete": true, "deleteAudioAfterProcessing": true, "autoStart": false, "clipboardRestore": true, "modelId": null}"#,
+        )
+        .unwrap();
+        assert!(!legacy.quiet_mode);
+        let enabled: Settings = serde_json::from_str(
+            r#"{"setupComplete": true, "deleteAudioAfterProcessing": true, "autoStart": false, "clipboardRestore": true, "modelId": null, "quietMode": true}"#,
+        )
+        .unwrap();
+        assert!(enabled.quiet_mode);
+        assert_eq!(serde_json::to_value(&enabled).unwrap()["quietMode"], true);
     }
 
     #[test]

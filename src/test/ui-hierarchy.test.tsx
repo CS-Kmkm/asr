@@ -31,6 +31,13 @@ test("Japanese safety summaries remain readable beside their controls", () => {
   expect(screen.getByText(/履歴オフでも録音・編集対象を保持/).closest("details, .sr-only")).toBeNull();
 });
 
+test("the Japanese quiet/whisper mode summary remains readable beside its control", () => {
+  render(<I18nProvider language="ja"><SettingsPage section="input" settings={defaultSettings} devices={[]} recording={false} onSave={vi.fn()} /></I18nProvider>);
+  const summary = screen.getByText("小声や囁き声向けに、ゲイン・ノイズ抑制・発話検出をローカルで調整します。オフでは通常モードのままです。騒がしい場所では息や衣擦れの音を拾いやすくなります。");
+  expect(summary.closest("details, .sr-only")).toBeNull();
+  expect(summary.closest(".setting-row")?.contains(screen.getByRole("switch", { name: "小声・囁きモード" }))).toBe(true);
+});
+
 test("ordinary row help is visually hidden but remains associated with its control", () => {
   render(<I18nProvider language="en"><SettingRow title="Device" detail="Choose your audio input" control={<select><option>Default</option></select>} /></I18nProvider>);
   const select = screen.getByRole("combobox", { name: "Device" });

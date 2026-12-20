@@ -12,8 +12,8 @@ use crate::{
     answer_panel, app_context, ask,
     asr::{self, Transcriber},
     audio::{
-        self, AudioCapture, AudioDevice, AudioEnhancementConfig, CaptureConfig,
-        NoiseSuppressionLevel, MAX_RECORDING_DURATION,
+        self, AudioCapture, AudioDevice, AudioEnhancementConfig, AudioProcessingProfile,
+        CaptureConfig, NoiseSuppressionLevel, MAX_RECORDING_DURATION,
     },
     command_error,
     correction::{self, FailureOutcome},
@@ -207,6 +207,11 @@ fn capture_config(settings: &Settings) -> CaptureConfig {
             noise_suppression,
             gain: f32::from(settings.input_gain_percent) / 100.0,
             automatic_gain: settings.automatic_gain,
+        },
+        processing_profile: if settings.quiet_mode {
+            AudioProcessingProfile::QuietWhisper
+        } else {
+            AudioProcessingProfile::Normal
         },
         ..CaptureConfig::default()
     }

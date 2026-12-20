@@ -56,6 +56,10 @@ class Source:
     kind: str
     tsv_url: str | None = None
     license: str = "CC-BY-4.0"
+    # Configs sharing one upstream archive set the same cache directory and
+    # filename; query-string URLs also need a filename valid on Windows.
+    archive_name: str | None = None
+    cache_config: str | None = None
 
     @property
     def key(self) -> str:
@@ -66,10 +70,10 @@ class Source:
         return self.language.lower().replace("-", "_")
 
     def directory(self, cache: Path) -> Path:
-        return cache / "downloads" / self.source / self.config
+        return cache / "downloads" / self.source / (self.cache_config or self.config)
 
     def archive(self, cache: Path) -> Path:
-        return self.directory(cache) / Path(self.url).name
+        return self.directory(cache) / (self.archive_name or Path(self.url).name)
 
     def metadata(self, archive_sha256: str) -> dict[str, Any]:
         return {
@@ -98,6 +102,13 @@ SOURCES["jvnv:ver1"] = Source(
     "https://ss-takashi.sakura.ne.jp/corpus/jvnv/jvnv_ver1.zip",
     "approximately 1.78 GB", kind="jvnv", license="CC-BY-SA-4.0",
 )
+# One official jvs_ver1.zip holds every JVS subset; both configs share its cache.
+JVS_URL = "https://drive.usercontent.google.com/download?id=19oAw8wWn3Y7z6CKChRdAyGOB9yupL_Xt&export=download&confirm=t"
+for _split in ("whisper10", "parallel100"):
+    SOURCES[f"jvs:{_split}"] = Source(
+        "jvs", _split, "jvs", _split, "ver1", "ja-JP", JVS_URL, "approximately 3.54 GB", kind="jvs",
+        license="JVS-noncommercial-no-redistrib", archive_name="jvs_ver1.zip", cache_config="ver1",
+    )
 
 
 @dataclass(frozen=True)
@@ -220,7 +231,7 @@ def select_items(items: list[Candidate], count: int, seed: int, pool: str, holdo
         raise DataError("seed must be nonnegative")
     assign_pool("", "", holdout_percent)  # Validate the percentage even for an empty candidate list.
     eligible = [item for item in items if assign_pool(item.source, item.group, holdout_percent) == pool]
-    if kind in {"librispeech", "jvnv"}:
+    if kind in {"librispeech", "jvnv", "jvs"}:
         speakers: dict[str, list[Candidate]] = defaultdict(list)
         for item in eligible:
             speakers[item.group].append(item)
@@ -351,12 +362,12 @@ def download_new(url: str, destination: Path) -> None:
 
 
 def source_downloads(spec: Source) -> list[tuple[str, str, str]]:
-    archive = (spec.url, Path(spec.url).name, spec.size_hint)
+    archive = (spec.url, spec.archive_name or Path(spec.url).name, spec.size_hint)
     if spec.kind == "fleurs":
         if not spec.tsv_url:
             raise DataError(f"missing tsv_url for source {spec.key}")
         return [archive, (spec.tsv_url, "test.tsv", "unknown (TSV; server size printed before transfer)")]
-    if spec.kind in {"librispeech", "jvnv"}:
+    if spec.kind in {"librispeech", "jvnv", "jvs"}:
         return [archive]
     raise DataError(f"unsupported source kind: {spec.kind}")
 
@@ -368,9 +379,18 @@ def fetch(cache: Path, sources: list[Source], accept_license: bool) -> None:
             print(f"  {url}\n  size: {size}", file=sys.stderr, flush=True)
     if not accept_license:
         raise DataError("fetch requires --accept-license after reviewing the dataset licenses and attribution")
+    done = set()
     for spec in sources:
         for url, filename, _ in source_downloads(spec):
-            download_new(url, spec.directory(cache) / filename)
+            destination = spec.directory(cache) / filename
+            if destination in done:
+                continue  # Configs sharing one archive download and verify it once.
+            download_new(url, destination)
+            # Google Drive may answer with an HTML confirmation page instead of the archive.
+            if destination.suffix == ".zip" and not zipfile.is_zipfile(destination):
+                raise DataError(f"downloaded file is not a ZIP archive; delete these exact files to recover: "
+                                f"{destination.resolve()} and {cache_record(destination).resolve()}")
+            done.add(destination)
 
 
 def flac_duration(header: bytes) -> float:
@@ -388,6 +408,8 @@ def flac_duration(header: bytes) -> float:
 def load_candidates(cache: Path, spec: Source) -> list[Candidate]:
     if spec.kind == "jvnv":
         return load_jvnv_candidates(spec.archive(cache), spec)
+    if spec.kind == "jvs":
+        return load_jvs_candidates(spec.archive(cache), spec)
     if spec.kind == "fleurs":
         if not spec.tsv_url:
             raise DataError(f"missing tsv_url for source {spec.key}")
@@ -461,6 +483,133 @@ def load_jvnv_candidates(path: Path, spec: Source) -> list[Candidate]:
         if not items:
             raise DataError("no JVNV regular-session audio found")
         return items
+
+
+JVS_SPLITS = ("whisper10", "parallel100")
+JVS_TRANSCRIPT = re.compile(r"(?:^|.*/)(jvs\d{3})/(whisper10|parallel100)/transcripts_utf8\.txt")
+JVS_AUDIO = re.compile(r"(?:^|.*/)(jvs\d{3})/(whisper10|parallel100)/wav24kHz16bit/([A-Za-z0-9_.-]+)\.wav")
+
+
+def parse_jvs_transcripts(text: str, speaker: str) -> tuple[dict[str, str], set[str]]:
+    """Parse one JVS transcripts_utf8.txt, keeping the raw text after the first ':'.
+
+    Returns the references and the utterance IDs whose reference is empty.
+    """
+    references: dict[str, str] = {}
+    skipped: set[str] = set()
+    for line, value in enumerate(text.split("\n"), 1):
+        if not value.strip():
+            continue
+        if ":" not in value:
+            raise DataError(f"JVS {speaker} transcript line {line}: expected <utterance_id>:<text>")
+        head, reference = value.split(":", 1)
+        try:
+            utterance = safe_name(head.strip().lstrip(chr(0xFEFF)).strip())
+        except DataError as exc:
+            raise DataError(f"JVS {speaker} transcript line {line}: {exc}") from exc
+        if utterance in references or utterance in skipped:
+            raise DataError(f"JVS {speaker} transcript line {line}: duplicate utterance {utterance}")
+        reference = reference.strip("\r\n")
+        if not reference.strip():
+            skipped.add(utterance)
+            continue
+        references[utterance] = reference
+    return references, skipped
+
+
+def decoded_duration(data: bytes, name: str) -> float:
+    """Count decoded samples with PyAV when the wave module rejects a header."""
+    try:
+        import av
+    except ImportError as exc:
+        raise DataError("PyAV (av) is required; run this script in the project's uv environment") from exc
+
+    samples = 0
+    rate = 0
+    try:
+        with av.open(io.BytesIO(data)) as container:
+            if not container.streams.audio:
+                raise DataError(f"no audio stream in archive member: {name}")
+            for frame in container.decode(audio=0):
+                samples += frame.samples
+                rate = frame.sample_rate
+    except av.error.FFmpegError as exc:
+        raise DataError(f"cannot decode archive member {name}: {exc}") from exc
+    return samples / rate if rate else 0.0
+
+
+def wav_member_duration(archive: zipfile.ZipFile, name: str) -> float:
+    duration = None
+    try:
+        with archive.open(name) as stream, wave.open(stream, "rb") as audio:
+            if audio.getframerate() > 0:
+                duration = audio.getnframes() / audio.getframerate()
+    except (wave.Error, EOFError):
+        pass
+    if duration is None:
+        duration = decoded_duration(archive.read(name), name)
+    if not math.isfinite(duration) or duration <= 0:
+        raise DataError(f"empty or invalid audio: {name}")
+    return duration
+
+
+def load_jvs_candidates(path: Path, spec: Source) -> list[Candidate]:
+    """Pair one JVS subset's WAVs with each speaker's transcripts_utf8.txt rows.
+
+    The speaker ID is the pool group, so a speaker lands in the same pool for
+    every JVS subset; item IDs differ by config and never collide.
+    """
+    if spec.split not in JVS_SPLITS:
+        raise DataError(f"unsupported JVS split: {spec.split}")
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise DataError("duplicate JVS archive member")
+        transcripts: dict[str, str] = {}
+        wavs: dict[tuple[str, str], str] = {}
+        for name in names:
+            if name.startswith("__MACOSX/"):
+                continue  # macOS resource forks are not corpus files.
+            match = JVS_TRANSCRIPT.fullmatch(name)
+            if match is not None and match[2] == spec.split:
+                if match[1] in transcripts:
+                    raise DataError(f"duplicate JVS transcript for {match[1]}: {name}")
+                transcripts[match[1]] = name
+                continue
+            match = JVS_AUDIO.fullmatch(name)
+            if match is not None and match[2] == spec.split:
+                if (match[1], match[3]) in wavs:
+                    raise DataError(f"duplicate JVS audio for {match[1]}/{match[3]}: {name}")
+                wavs[match[1], match[3]] = name
+        references: dict[str, dict[str, str]] = {}
+        skipped: dict[str, set[str]] = {}
+        for speaker, name in sorted(transcripts.items()):
+            try:
+                text = archive.read(name).decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise DataError(f"JVS transcript is not UTF-8: {name}") from exc
+            references[speaker], skipped[speaker] = parse_jvs_transcripts(text, speaker)
+        items = []
+        for (speaker, utterance), name in sorted(wavs.items(), key=lambda entry: entry[1]):
+            safe_name(utterance)
+            if speaker not in references:
+                raise DataError(f"missing JVS {spec.split} transcripts_utf8.txt for audio: {name}")
+            if utterance in skipped[speaker]:
+                continue
+            if utterance not in references[speaker]:
+                raise DataError(f"missing JVS transcript for audio: {name}")
+            items.append(Candidate(spec.source, spec.config, safe_name(f"{speaker}-{utterance}"), name,
+                                   references[speaker][utterance], wav_member_duration(archive, name),
+                                   speaker, speaker))
+    empty = sum(map(len, skipped.values()))
+    if empty:
+        print(f"[bench_data] warning: JVS {spec.split}: skipped {empty} transcript row(s) with empty reference", file=sys.stderr)
+    unmatched = sum((speaker, utterance) not in wavs for speaker, rows in references.items() for utterance in rows)
+    if unmatched:
+        print(f"[bench_data] warning: JVS {spec.split}: {unmatched} transcript row(s) have no WAV in the archive", file=sys.stderr)
+    if not items:
+        raise DataError(f"no JVS {spec.split} audio found")
+    return items
 
 
 @contextlib.contextmanager
@@ -610,8 +759,11 @@ def build(cache: Path, sources: list[Source], name: str, selection: dict[str, An
         raise DataError(f"output already exists for {name!r}; choose a new --out name")
     metadata = []
     selected = []
+    archive_hashes: dict[Path, str] = {}
     for spec in sources:
-        archive_hash = verify_cached(spec.archive(cache), spec.url)
+        if spec.archive(cache) not in archive_hashes:  # Configs sharing one archive hash it once.
+            archive_hashes[spec.archive(cache)] = verify_cached(spec.archive(cache), spec.url)
+        archive_hash = archive_hashes[spec.archive(cache)]
         if locked is not None:
             locked_metadata = next(metadata for metadata in locked["sources"]
                                    if (metadata["source"], metadata["config"]) == (spec.source, spec.config))
@@ -676,7 +828,8 @@ def build(cache: Path, sources: list[Source], name: str, selection: dict[str, An
                     target = staged / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     duration = convert_audio(data, target)
-                    tolerance = 0.05 if spec.kind == "fleurs" else 1 / 16000
+                    # JVS is 24 kHz: a 2/3 resampling ratio can round its length by one more output sample.
+                    tolerance = 0.05 if spec.kind == "fleurs" else 2 / 16000 if spec.kind == "jvs" else 1 / 16000
                     if abs(duration - candidate.duration) > tolerance + 1e-9:
                         raise DataError(f"duration mismatch: {candidate.id}: metadata {candidate.duration:.6f}s, decoded {duration:.6f}s")
                     built[candidate.id] = {
