@@ -466,35 +466,43 @@ export function SettingsPage({
       </section>
       <section className="panel settings-stack" hidden={section !== "all" && section !== "writing"}>
         {section === "all" && <h2>{t("Writing and translation")}</h2>}
-        <SettingsGroup title={t("Translation")}>
-          <SettingRow title={t("Translation languages")} detail={`${t("Provider:")} ${settings.correctionProvider === "openai" ? "OpenAI" : settings.correctionProvider === "gemini" ? "Google Gemini" : t("Local (OpenAI-compatible)")}`}
-            detailMode="inline"
-            help={[t("Choose two languages to switch between. The input language is detected automatically; swapping changes the translation target."), t("Translation uses this provider even with correction off.")].join("\n\n")}
-            control={<div className="translation-pair">
-              <select aria-label={t("Translation source language")} value={sourceLanguage} onChange={event => saveTranslationPair(event.target.value, targetLanguage)}>
-                {translationLanguages.filter(([code]) => code !== targetLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
-              </select>
-              <span className="translation-direction" aria-hidden="true">→</span>
-              <select aria-label={t("Current translation target")} value={targetLanguage} onChange={event => saveTranslationPair(sourceLanguage, event.target.value)}>
-                {translationLanguages.filter(([code]) => code !== sourceLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
-              </select>
-              <IconButton icon="swap" label={t("Swap languages")} onClick={() => saveTranslationPair(targetLanguage, sourceLanguage)} />
-            </div>} />
-          <SettingRow title={t("Translation instruction")} detail={t("Optional guidance appended to the fixed translation-only contract.")}
-            control={<input value={translationInstruction} maxLength={500} onChange={(event) => setTranslationInstruction(event.target.value)} onBlur={() => {
-              if (suppressTranslationInstructionBlurRef.current) { suppressTranslationInstructionBlurRef.current = false; return; }
-              if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction });
-            }} onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === "Enter") { event.preventDefault(); if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction }); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
-              if (event.key === "Escape") { setTranslationInstruction(settings.translationInstruction); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
-            }} />} />
-        </SettingsGroup>
-        <AiCorrectionSettings settings={settings} onSave={onSave} recording={recording} />
-        <CollapsibleSection title={t("Style and personalization")} badge={styleBadge}>
-          <PersonalizationProfiles settings={settings} profiles={profiles} profileDraftIsInvalid={profileDraftIsInvalid} onToggle={value => onSave({ personalizationEnabled: value })} onSaveGlobal={saveGlobalProfile} onSaveProfiles={saveProfiles} onEditProfiles={setProfiles} onCommitProfiles={commitProfiles} />
-          <LearnedStyleList settings={settings} />
-        </CollapsibleSection>
+        <AiCorrectionSettings
+          settings={settings}
+          onSave={onSave}
+          recording={recording}
+          afterCorrection={
+            <>
+              <SettingsGroup title={t("Translation")}>
+                <SettingRow title={t("Translation languages")} detail={`${t("Provider:")} ${settings.correctionProvider === "openai" ? "OpenAI" : settings.correctionProvider === "gemini" ? "Google Gemini" : t("Local (OpenAI-compatible)")}`}
+                  detailMode="inline"
+                  help={[t("Choose two languages to switch between. The input language is detected automatically; swapping changes the translation target."), t("Translation uses this provider even with correction off.")].join("\n\n")}
+                  control={<div className="translation-pair">
+                    <select aria-label={t("Translation source language")} value={sourceLanguage} onChange={event => saveTranslationPair(event.target.value, targetLanguage)}>
+                      {translationLanguages.filter(([code]) => code !== targetLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
+                    </select>
+                    <span className="translation-direction" aria-hidden="true">→</span>
+                    <select aria-label={t("Current translation target")} value={targetLanguage} onChange={event => saveTranslationPair(sourceLanguage, event.target.value)}>
+                      {translationLanguages.filter(([code]) => code !== sourceLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
+                    </select>
+                    <IconButton icon="swap" label={t("Swap languages")} onClick={() => saveTranslationPair(targetLanguage, sourceLanguage)} />
+                  </div>} />
+                <SettingRow title={t("Translation instruction")} detail={t("Optional guidance appended to the fixed translation-only contract.")}
+                  control={<input value={translationInstruction} maxLength={500} onChange={(event) => setTranslationInstruction(event.target.value)} onBlur={() => {
+                    if (suppressTranslationInstructionBlurRef.current) { suppressTranslationInstructionBlurRef.current = false; return; }
+                    if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction });
+                  }} onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key === "Enter") { event.preventDefault(); if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction }); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
+                    if (event.key === "Escape") { setTranslationInstruction(settings.translationInstruction); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
+                  }} />} />
+              </SettingsGroup>
+              <CollapsibleSection title={t("Style and personalization")} badge={styleBadge}>
+                <PersonalizationProfiles settings={settings} profiles={profiles} profileDraftIsInvalid={profileDraftIsInvalid} onToggle={value => onSave({ personalizationEnabled: value })} onSaveGlobal={saveGlobalProfile} onSaveProfiles={saveProfiles} onEditProfiles={setProfiles} onCommitProfiles={commitProfiles} />
+                <LearnedStyleList settings={settings} />
+              </CollapsibleSection>
+            </>
+          }
+        />
       </section>
       <section className="panel" hidden={section !== "all" && section !== "general"}>
         <SettingsGroup title={t("General")}>

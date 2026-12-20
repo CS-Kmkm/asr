@@ -678,7 +678,11 @@ textarea { width: min(var(--control-width), 100%); resize: vertical; line-height
 .ai-correction-master { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; padding-top: 4px; }
 .ai-correction-status { min-width: 28px; color: var(--text-muted); font-size: 13px; font-weight: 700; text-align: right; }
 .ai-correction-status.on { color: var(--success); }
-.correction-options-heading { margin-top: 18px; padding: 14px 0 3px; }
+.correction-options { transition: opacity .15s ease; }
+.correction-options.is-inactive { opacity: .72; }
+.correction-options.is-inactive:hover, .correction-options.is-inactive:focus-within { opacity: 1; }
+.correction-options > .setting-row:last-child { border-bottom: 0; }
+.correction-options-heading { padding: 14px 0 2px; }
 .correction-options-heading strong { color: var(--text); font-size: 14px; font-weight: 600; }
 .correction-options-heading p { margin: 5px 0 0; font-size: 13px; }
 .model-dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; margin: 0; padding: 24px; background: transparent; color: var(--text); }

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CollapsibleSection, SettingRow, SettingsGroup, Toggle } from "./ui";
 import { ApiKeySettings } from "./ApiKeySettings";
 import { CommitField, StepSlider, validateModel, validateEnvironmentName, validateLocalEndpoint } from "./CommitField";
@@ -9,9 +10,10 @@ interface AiCorrectionSettingsProps {
   settings: Settings;
   onSave: (patch: Partial<Settings>) => void;
   recording?: boolean;
+  afterCorrection?: ReactNode;
 }
 
-export function AiCorrectionSettings({ settings, onSave, recording = false }: AiCorrectionSettingsProps) {
+export function AiCorrectionSettings({ settings, onSave, recording = false, afterCorrection }: AiCorrectionSettingsProps) {
   const { t } = useI18n();
   const status = settings.textCorrectionEnabled ? t("On") : t("Off");
   const advancedActiveCount = Number(settings.correctionMode === "intent_aware") + Number(settings.speculativeCorrection);
@@ -23,27 +25,10 @@ export function AiCorrectionSettings({ settings, onSave, recording = false }: Ai
   });
   return (
     <div className="settings-stack ai-correction-panel">
-      <SettingsGroup title={t("AI text correction")}>
-        <SettingRow
-          title={t("AI text correction")}
-          help={[settings.textCorrectionEnabled
-            ? t("AI correction is applied before text is inserted. If the API fails, the original transcript is used.")
-            : t("AI correction requests are disabled for Dictation. Translate, Speak to edit, and Ask still use the selected provider when invoked."),
-            t("Dictation sends text only when AI correction is on; Translate, Edit, and Ask always send their text (and any selection) to the selected provider. Audio is only sent if a cloud speech backend is selected.")].join("\n\n")}
-          control={
-            <div className="ai-correction-master">
-              <span className={`ai-correction-status ${settings.textCorrectionEnabled ? "on" : ""}`}>
-                {status}
-              </span>
-              <Toggle
-                checked={settings.textCorrectionEnabled}
-                onChange={(value) => onSave({ textCorrectionEnabled: value })}
-                label={`${settings.textCorrectionEnabled ? t("Disable") : t("Enable")} ${t("AI text correction")}`}
-              />
-            </div>
-          }
-        />
-
+      <SettingsGroup
+        title={t("AI provider")}
+        description={t("Used for AI text correction, translation, editing, and Ask.")}
+      >
         <SettingRow
           title={t("Provider")}
           control={
@@ -106,78 +91,104 @@ export function AiCorrectionSettings({ settings, onSave, recording = false }: Ai
             <ApiKeySettings settings={settings} providers={[settings.correctionProvider]} inline />
           </>
         )}
+      </SettingsGroup>
 
-        <div className="correction-options-heading">
-          <strong>{t("Automatic editing")}</strong>
-        </div>
-        <div className="toggle-grid">
-          <SettingRow
-            title={t("Remove filler words")}
-            detail={t("Remove empty hesitations such as ‘えーと’, ‘あのー’, ‘um’, and ‘uh’, while preserving meaningful hesitation or emphasis.")}
-            control={
-              <Toggle label={t("Remove filler words")}
-                checked={settings.correctionRemoveFillers}
-                onChange={(value) => onSave({ correctionRemoveFillers: value })}
-              />
-            }
-          />
-          <SettingRow
-            title={t("Remove accidental repetition")}
-            detail={t("Collapse unintended repeated words and false starts, while retaining deliberate rhetorical repetition.")}
-            control={
-              <Toggle label={t("Remove accidental repetition")}
-                checked={settings.correctionRemoveRepetitions}
-                onChange={(value) => onSave({ correctionRemoveRepetitions: value })}
-              />
-            }
-          />
-          <SettingRow
-            title={t("Apply spoken self-corrections")}
-            detail={t("For phrases such as ‘Tuesday—actually, Wednesday’, keep the speaker’s final intended revision.")}
-            control={
-              <Toggle label={t("Apply spoken self-corrections")}
-                checked={settings.correctionResolveSelfCorrections}
-                onChange={(value) => onSave({ correctionResolveSelfCorrections: value })}
-              />
-            }
-          />
-          <SettingRow
-            title={t("Automatic formatting")}
-            detail={t("Turn spoken lists, steps, action items, and key points into paragraphs, bullets, or numbered lists when appropriate.")}
-            control={
-              <Toggle label={t("Automatic formatting")}
-                checked={settings.correctionAutoFormat}
-                onChange={(value) => onSave({ correctionAutoFormat: value })}
-              />
-            }
-          />
-          <SettingRow
-            title={t("Improve clarity")}
-            detail={t("Lightly repair spontaneous-speech grammar and unclear phrasing without changing meaning, tone, or formality.")}
-            control={
-              <Toggle label={t("Improve clarity")}
-                checked={settings.correctionImproveClarity}
-                onChange={(value) => onSave({ correctionImproveClarity: value })}
-              />
-            }
-          />
-        </div>
-
+      <SettingsGroup title={t("AI text correction")}>
         <SettingRow
-          title={t("Additional style and tone guidance")}
-          detail={t("Customize the editing style. Safety constraints, enabled operations, and dictionary spellings are applied automatically.")}
+          title={t("AI text correction")}
+          help={[settings.textCorrectionEnabled
+            ? t("AI correction is applied before text is inserted. If the API fails, the original transcript is used.")
+            : t("AI correction requests are disabled for Dictation. Translate, Speak to edit, and Ask still use the selected provider when invoked."),
+            t("Dictation sends text only when AI correction is on; Translate, Edit, and Ask always send their text (and any selection) to the selected provider. Audio is only sent if a cloud speech backend is selected.")].join("\n\n")}
           control={
-            <CommitField
-              label={t("Additional style and tone guidance")}
-              multiline
-              maxLength={500}
-              value={settings.correctionInstruction}
-              placeholder={t("For example: Keep my tone concise and friendly.")}
-              onCommit={(value) => onSave({ correctionInstruction: value })}
-            />
+            <div className="ai-correction-master">
+              <span className={`ai-correction-status ${settings.textCorrectionEnabled ? "on" : ""}`}>
+                {status}
+              </span>
+              <Toggle
+                checked={settings.textCorrectionEnabled}
+                onChange={(value) => onSave({ textCorrectionEnabled: value })}
+                label={`${settings.textCorrectionEnabled ? t("Disable") : t("Enable")} ${t("AI text correction")}`}
+              />
+            </div>
           }
         />
+
+        <div className={`correction-options${settings.textCorrectionEnabled ? "" : " is-inactive"}`}>
+          <div className="correction-options-heading">
+            <strong>{t("Automatic editing")}</strong>
+          </div>
+          <div className="toggle-grid">
+            <SettingRow
+              title={t("Remove filler words")}
+              detail={t("Remove empty hesitations such as ‘えーと’, ‘あのー’, ‘um’, and ‘uh’, while preserving meaningful hesitation or emphasis.")}
+              control={
+                <Toggle label={t("Remove filler words")}
+                  checked={settings.correctionRemoveFillers}
+                  onChange={(value) => onSave({ correctionRemoveFillers: value })}
+                />
+              }
+            />
+            <SettingRow
+              title={t("Remove accidental repetition")}
+              detail={t("Collapse unintended repeated words and false starts, while retaining deliberate rhetorical repetition.")}
+              control={
+                <Toggle label={t("Remove accidental repetition")}
+                  checked={settings.correctionRemoveRepetitions}
+                  onChange={(value) => onSave({ correctionRemoveRepetitions: value })}
+                />
+              }
+            />
+            <SettingRow
+              title={t("Apply spoken self-corrections")}
+              detail={t("For phrases such as ‘Tuesday—actually, Wednesday’, keep the speaker’s final intended revision.")}
+              control={
+                <Toggle label={t("Apply spoken self-corrections")}
+                  checked={settings.correctionResolveSelfCorrections}
+                  onChange={(value) => onSave({ correctionResolveSelfCorrections: value })}
+                />
+              }
+            />
+            <SettingRow
+              title={t("Automatic formatting")}
+              detail={t("Turn spoken lists, steps, action items, and key points into paragraphs, bullets, or numbered lists when appropriate.")}
+              control={
+                <Toggle label={t("Automatic formatting")}
+                  checked={settings.correctionAutoFormat}
+                  onChange={(value) => onSave({ correctionAutoFormat: value })}
+                />
+              }
+            />
+            <SettingRow
+              title={t("Improve clarity")}
+              detail={t("Lightly repair spontaneous-speech grammar and unclear phrasing without changing meaning, tone, or formality.")}
+              control={
+                <Toggle label={t("Improve clarity")}
+                  checked={settings.correctionImproveClarity}
+                  onChange={(value) => onSave({ correctionImproveClarity: value })}
+                />
+              }
+            />
+          </div>
+
+          <SettingRow
+            title={t("Additional style and tone guidance")}
+            detail={t("Customize the editing style. Safety constraints, enabled operations, and dictionary spellings are applied automatically.")}
+            control={
+              <CommitField
+                label={t("Additional style and tone guidance")}
+                multiline
+                maxLength={500}
+                value={settings.correctionInstruction}
+                placeholder={t("For example: Keep my tone concise and friendly.")}
+                onCommit={(value) => onSave({ correctionInstruction: value })}
+              />
+            }
+          />
+        </div>
       </SettingsGroup>
+
+      {afterCorrection}
 
       <CollapsibleSection
         title={t("Advanced")}

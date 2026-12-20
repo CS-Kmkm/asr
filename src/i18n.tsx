@@ -45,6 +45,8 @@ function getBackendLookup(): BackendLookup {
 
 const en = {
   "Audio and microphone": "Audio and microphone",
+  "AI provider": "AI provider",
+  "Used for AI text correction, translation, editing, and Ask.": "Used for AI text correction, translation, editing, and Ask.",
   "Behavior": "Behavior",
   "Advanced": "Advanced",
   "Voice modes": "Voice modes",
@@ -647,6 +649,8 @@ const en = {
 export type MessageKey = keyof typeof en | keyof typeof backendMessages;
 const ja: Record<keyof typeof en, string> = {
   "Audio and microphone": "音声とマイク",
+  "AI provider": "AIプロバイダー",
+  "Used for AI text correction, translation, editing, and Ask.": "AIテキスト修正・翻訳・編集・質問で共通して使われます。",
   "Behavior": "動作",
   "Advanced": "詳細設定",
   "Voice modes": "音声モード",
