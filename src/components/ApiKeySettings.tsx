@@ -5,8 +5,21 @@ import type { CredentialProvider, CredentialStatus, Settings } from "../types";
 import { CollapsibleSection, IconButton, SettingsGroup } from "./ui";
 
 const providers = ["openai", "gemini", "speech"] as const;
+const credentialSubscribers = new Set<() => void>();
 
-export function ApiKeySettings({ settings, highlightedProvider = null }: { settings: Settings; highlightedProvider?: CredentialProvider | null }) {
+export function ApiKeySettings({
+  settings,
+  highlightedProvider = null,
+  providers: requestedProviders,
+  inline = false,
+  showUsage = false,
+}: {
+  settings: Settings;
+  highlightedProvider?: CredentialProvider | null;
+  providers?: CredentialProvider[];
+  inline?: boolean;
+  showUsage?: boolean;
+}) {
   const fieldId = useId();
   const { t } = useI18n();
   const [statuses, setStatuses] = useState<CredentialStatus[]>([]);
@@ -18,12 +31,15 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
   const statusRequest = useRef(0);
+  const writingRef = useRef(false);
+  const listenerRef = useRef<(() => void) | null>(null);
   const openai = settings.openaiApiKeyEnvVar;
   const gemini = settings.geminiApiKeyEnvVar;
   const speech = settings.apiKeyEnvVar;
   const aliases = { openai, gemini, speech };
   useEffect(() => {
     generation.current++;
+    writingRef.current = false;
     setWriting(false);
     setFailed(false);
     setNotice(null);
@@ -46,15 +62,41 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
     return () => { active = false; };
   }, [settings]);
 
+  useEffect(() => {
+    const refresh = () => {
+      if (writingRef.current) return;
+      const id = generation.current;
+      const request = ++statusRequest.current;
+      setLoading(true);
+      void getProviderCredentials().then((values) => {
+        if (id === generation.current && request === statusRequest.current) setStatuses(values);
+      }, () => {
+        if (id === generation.current && request === statusRequest.current) setFailed(true);
+      }).finally(() => {
+        if (id === generation.current && request === statusRequest.current) setLoading(false);
+      });
+    };
+    listenerRef.current = refresh;
+    credentialSubscribers.add(refresh);
+    return () => {
+      credentialSubscribers.delete(refresh);
+      if (listenerRef.current === refresh) listenerRef.current = null;
+    };
+  }, []);
+
   async function update(provider: CredentialProvider, secret: string | null) {
     const id = generation.current;
     statusRequest.current++;
+    writingRef.current = true;
     setLoading(false);
     setWriting(true);
     setFailed(false);
     setNotice(null);
     try {
       const status = await updateProviderCredential(provider, aliases[provider], secret);
+      for (const listener of credentialSubscribers) {
+        if (listener !== listenerRef.current) listener();
+      }
       if (id !== generation.current) return;
       setDrafts((old) => ({ ...old, [provider]: "" }));
       setStatuses((old) => [...old.filter((entry) => entry.provider !== provider), status]);
@@ -67,7 +109,12 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
         if (id === generation.current && request === statusRequest.current) setStatuses(values);
       } catch { if (id === generation.current) setFailed(true); }
     } catch { if (id === generation.current) setFailed(true); }
-    finally { if (id === generation.current) setWriting(false); }
+    finally {
+      if (id === generation.current) {
+        writingRef.current = false;
+        setWriting(false);
+      }
+    }
   }
 
   const activeProviders = providers.filter((provider) =>
@@ -75,6 +122,7 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
     (provider === "gemini" && settings.correctionProvider === "gemini") ||
     (provider === "speech" && settings.asrBackend === "openai-compatible"),
   );
+  const inlineProviders = requestedProviders ?? (showUsage ? providers : activeProviders);
   const visibleProviders = providers.filter((provider) => activeProviders.includes(provider) || provider === highlightedProvider);
   const inactiveProviders = providers.filter((provider) => !visibleProviders.includes(provider));
 
@@ -92,7 +140,7 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
       <div className="credential-identity">
         <div className="credential-heading">
           <label htmlFor={`${fieldId}-${provider}`}>{label}</label>
-          <span className={`credential-usage${isActive ? " active" : ""}`}>{usageLabel}</span>
+          {(!inline || showUsage) && <span className={`credential-usage${isActive ? " active" : ""}`}>{usageLabel}</span>}
         </div>
         <small id={`${fieldId}-${provider}-status`}>{aliases[provider]} — {t(!status ? "Not checked" : status.source === "credential_manager" ? "Saved in Credential Manager" : status.source === "environment" ? "Environment fallback" : "Not configured")}</small>
       </div>
@@ -101,6 +149,14 @@ export function ApiKeySettings({ settings, highlightedProvider = null }: { setti
       <IconButton icon="trash" label={t("Delete saved key")} className="danger-button" disabled={busy || !status?.storeAvailable || status.source !== "credential_manager"} onClick={() => void update(provider, null)} />
       {status && !status.storeAvailable && <p className="credential-warning">{t("Credential Manager is unavailable in this environment.")}</p>}
     </form>;
+  }
+
+  if (inline) {
+    return <div className="api-key-settings api-key-settings-inline">
+      {inlineProviders.map(renderProviderRow)}
+      {notice && <p className="compact-note" role="status">{t(notice === "saved" ? "API key saved" : "Saved key deleted. Environment fallback may still apply.")}</p>}
+      {failed && <p className="settings-error" role="alert">{t("API key status or update failed. Finish voice operations, check the saved environment variable names and Windows credentials, then reopen Settings.")}</p>}
+    </div>;
   }
 
   return <section className="api-key-settings settings-stack" aria-label={t("Provider API keys")}>

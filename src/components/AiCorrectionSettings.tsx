@@ -1,5 +1,5 @@
 import { CollapsibleSection, SettingRow, SettingsGroup, Toggle } from "./ui";
-import { Icon } from "./Icon";
+import { ApiKeySettings } from "./ApiKeySettings";
 import { CommitField, StepSlider, validateModel, validateEnvironmentName, validateLocalEndpoint } from "./CommitField";
 import { LocalServerSettings } from "./LocalServerSettings";
 import type { Settings } from "../types";
@@ -9,13 +9,18 @@ interface AiCorrectionSettingsProps {
   settings: Settings;
   onSave: (patch: Partial<Settings>) => void;
   recording?: boolean;
-  onOpenApiKeys?: () => void;
 }
 
-export function AiCorrectionSettings({ settings, onSave, recording = false, onOpenApiKeys }: AiCorrectionSettingsProps) {
+export function AiCorrectionSettings({ settings, onSave, recording = false }: AiCorrectionSettingsProps) {
   const { t } = useI18n();
   const status = settings.textCorrectionEnabled ? t("On") : t("Off");
   const advancedActiveCount = Number(settings.correctionMode === "intent_aware") + Number(settings.speculativeCorrection);
+  const consents = settings.cloudConsents ?? [];
+  const changeConsent = (key: string, allowed: boolean) => onSave({
+    cloudConsents: allowed
+      ? [...new Set([...consents, key])]
+      : consents.filter((saved) => saved !== key),
+  });
   return (
     <div className="settings-stack ai-correction-panel">
       <SettingsGroup title={t("AI text correction")}>
@@ -84,14 +89,22 @@ export function AiCorrectionSettings({ settings, onSave, recording = false, onOp
             }
           />
         )}
-        {onOpenApiKeys && (settings.correctionProvider === "openai" || settings.correctionProvider === "gemini") && (
-          <div className="setting-jump-row">
-            <button type="button" className="text-button inline-jump-link" onClick={onOpenApiKeys}>
-              <Icon name="key" size={14} />
-              <span>{t("Manage API key")}</span>
-              <span aria-hidden="true">→</span>
-            </button>
-          </div>
+        {(settings.correctionProvider === "openai" || settings.correctionProvider === "gemini") && (
+          <>
+            <SettingRow
+              title={t("Cloud provider consent")}
+              detail={t("Allow text to be sent to this provider.")}
+              detailMode="inline"
+              control={
+                <Toggle
+                  label={`${settings.correctionProvider === "openai" ? "OpenAI" : "Gemini"}: ${t("Cloud provider consent")}`}
+                  checked={consents.includes(settings.correctionProvider)}
+                  onChange={(allowed) => changeConsent(settings.correctionProvider, allowed)}
+                />
+              }
+            />
+            <ApiKeySettings settings={settings} providers={[settings.correctionProvider]} inline />
+          </>
         )}
 
         <div className="correction-options-heading">

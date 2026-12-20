@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { CollapsibleSection, HelpHint, ModelProgressBar, SettingRow, SettingsGroup } from "../components/ui";
-import { Icon } from "../components/Icon";
+import { CollapsibleSection, HelpHint, ModelProgressBar, SettingRow, SettingsGroup, Toggle } from "../components/ui";
+import { ApiKeySettings } from "../components/ApiKeySettings";
+import { speechApiConsentKey } from "../privacy";
 import type {
   AsrBackend,
   CustomModel,
@@ -127,7 +128,7 @@ export function ModelsPage({
   model,
   progress,
   onOpenLogs,
-  onOpenApiKeys,
+  onSaveSettings,
 }: {
   gpu: GpuDiagnostics | null;
   settings: Settings;
@@ -139,9 +140,16 @@ export function ModelsPage({
   model?: ModelStatus | null;
   progress?: ModelProgress | null;
   onOpenLogs?: () => void;
-  onOpenApiKeys?: () => void;
+  onSaveSettings?: (patch: Partial<Settings>) => void;
 }) {
   const { t, language } = useI18n();
+  const consents = settings.cloudConsents ?? [];
+  const changeConsent = (key: string, allowed: boolean) => onSaveSettings?.({
+    cloudConsents: allowed
+      ? [...new Set([...consents, key])]
+      : consents.filter((saved) => saved !== key),
+  });
+  const asrConsent = speechApiConsentKey(settings.apiBaseUrl);
   const [backend, setBackend] = useState(settings.asrBackend);
   const [device, setDevice] = useState(settings.asrDevice);
   const [additionalModelId, setAdditionalModelId] = useState(settings.modelId ?? "");
@@ -150,6 +158,8 @@ export function ModelsPage({
   );
   const [apiBaseUrl, setApiBaseUrl] = useState(settings.apiBaseUrl);
   const [apiKeyEnvVar, setApiKeyEnvVar] = useState(settings.apiKeyEnvVar);
+  const speechConsentSaved = settings.asrBackend === "openai-compatible"
+    && apiBaseUrl.trim() === settings.apiBaseUrl.trim();
   const [modalOpen, setModalOpen] = useState(false);
   const modalRef = useRef<HTMLDialogElement>(null);
   const launcherRef = useRef<HTMLSelectElement>(null);
@@ -432,15 +442,24 @@ export function ModelsPage({
                   />
                 }
               />
-              {onOpenApiKeys && (
-                <div className="setting-jump-row">
-                  <button type="button" className="text-button inline-jump-link" onClick={onOpenApiKeys}>
-                    <Icon name="key" size={14} />
-                    <span>{t("Manage API key")}</span>
-                    <span aria-hidden="true">→</span>
-                  </button>
-                </div>
+              {onSaveSettings && (
+                <SettingRow
+                  title={t("Cloud speech provider")}
+                  detail={speechConsentSaved
+                    ? `${t("Allow recordings to be sent to this endpoint:")} ${settings.apiBaseUrl}`
+                    : t("Load the model to apply your selection.")}
+                  detailMode="inline"
+                  control={
+                    <Toggle
+                      label={t("Cloud speech provider")}
+                      checked={speechConsentSaved && consents.includes(asrConsent)}
+                      disabled={!speechConsentSaved}
+                      onChange={(allowed) => changeConsent(asrConsent, allowed)}
+                    />
+                  }
+                />
               )}
+              <ApiKeySettings settings={settings} providers={["speech"]} inline />
             </>
           )}
           <div className="model-actions">

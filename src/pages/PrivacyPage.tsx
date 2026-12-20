@@ -1,4 +1,5 @@
-import { SettingRow, SettingsGroup, Toggle } from "../components/ui";
+import { CollapsibleSection, SettingRow, SettingsGroup, Toggle } from "../components/ui";
+import { ApiKeySettings } from "../components/ApiKeySettings";
 import { HistoryRetentionSelect } from "../components/HistoryRetentionSelect";
 import type { Settings } from "../types";
 import { useI18n } from "../i18n";
@@ -82,6 +83,10 @@ export function PrivacyPage({
           help={t("Uses faster greedy decoding for preview to lower GPU/CPU load while recording. Preview may be less accurate; final transcription is unchanged.")}
           control={<Toggle label={t("Faster live preview")} checked={settings.livePreviewFastDecode} disabled={!(settings.livePreviewEnabled ?? true)} onChange={(enabled) => onSave({ livePreviewFastDecode: enabled })} />} />}
       </SettingsGroup>
+      <CollapsibleSection title={t("Saved API keys")}>
+        <p className="compact-note">{t("Saved in Windows Credential Manager and applied immediately without restarting.")}</p>
+        <ApiKeySettings settings={settings} inline showUsage />
+      </CollapsibleSection>
     </div>
   );
 }

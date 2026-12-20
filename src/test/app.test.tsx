@@ -498,17 +498,29 @@ test("model configuration and unsaved API key drafts survive settings category c
   ]);
   render(<App />);
   await navigate("Models");
-  expect(screen.getByLabelText("OpenAI API key").closest("[hidden]")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "API keys" })).toBeNull();
+  for (const input of screen.getAllByLabelText("OpenAI API key")) {
+    expect(input.closest("[hidden]")).not.toBeNull();
+  }
   fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition model" }), { target: { value: "catalog:vibevoice:" } });
-  await navigate("API keys");
-  const key = screen.getByLabelText("OpenAI API key");
+  fireEvent.click(screen.getByRole("button", { name: "Writing and translation" }));
+  const key = screen.getAllByLabelText("OpenAI API key").find((el) => !el.closest("[hidden]"))!;
   expect(key.closest("[hidden]")).toBeNull();
   await waitFor(() => expect(key).toHaveProperty("disabled", false));
   fireEvent.change(key, { target: { value: "test-only-unsaved-key" } });
   await navigate("Privacy");
   expect(key.closest("[hidden]")).not.toBeNull();
-  await navigate("API keys");
-  expect(screen.getByLabelText("OpenAI API key")).toHaveProperty("value", "test-only-unsaved-key");
+  fireEvent.click(screen.getByRole("button", { name: "Saved API keys" }));
+  const privacyKey = screen.getAllByLabelText("OpenAI API key").find((el) => el !== key && !el.closest("[hidden]"))!;
+  expect(privacyKey).toBeTruthy();
+  await waitFor(() => expect(privacyKey).toHaveProperty("disabled", false));
+  fireEvent.change(privacyKey, { target: { value: "test-only-privacy-draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Shortcuts" }));
+  expect(privacyKey.closest("[hidden]")).not.toBeNull();
+  await navigate("Privacy");
+  expect(privacyKey).toHaveProperty("value", "test-only-privacy-draft");
+  fireEvent.click(screen.getByRole("button", { name: "Writing and translation" }));
+  expect(key).toHaveProperty("value", "test-only-unsaved-key");
   await navigate("Models");
   expect(screen.getByRole("combobox", { name: "Speech recognition model" })).toHaveProperty("value", "catalog:vibevoice:");
   expect(updateSettings).not.toHaveBeenCalled();

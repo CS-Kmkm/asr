@@ -43,7 +43,6 @@ import {
 import type {
   AppState,
   AsrBackend,
-  CredentialProvider,
   CustomModel,
   DictionaryEntry,
   CandidateScope,
@@ -60,7 +59,6 @@ import type {
 import { IconButton, ModelProgressBar } from "./components/ui";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SetupPage } from "./pages/SetupPage";
-import { ApiKeySettings } from "./components/ApiKeySettings";
 import { SettingsPage, type SettingsSection } from "./pages/SettingsPage";
 import { Icon, type IconName } from "./components/Icon";
 import { ModelsPage } from "./pages/ModelsPage";
@@ -91,7 +89,6 @@ type Page =
   | "dashboard"
   | "settings"
   | "models"
-  | "api-keys"
   | "history"
   | "dictionary"
   | "privacy"
@@ -101,7 +98,6 @@ const pages: Array<{ id: Page; label: MessageKey }> = [
   { id: "dashboard", label: "Home" },
   { id: "setup", label: "Setup" },
   { id: "models", label: "Models" },
-  { id: "api-keys", label: "API keys" },
   { id: "settings", label: "Settings" },
   { id: "history", label: "History" },
   { id: "dictionary", label: "Dictionary" },
@@ -110,13 +106,12 @@ const pages: Array<{ id: Page; label: MessageKey }> = [
 ];
 
 const primaryPages = pages.filter(item => ["dashboard", "history", "dictionary"].includes(item.id));
-const pageIcons: Record<Page, IconName> = { dashboard: "home", history: "history", dictionary: "dictionary", settings: "settings", models: "model", "api-keys": "key", privacy: "shield", setup: "setup", diagnostics: "diagnostics" };
+const pageIcons: Record<Page, IconName> = { dashboard: "home", history: "history", dictionary: "dictionary", settings: "settings", models: "model", privacy: "shield", setup: "setup", diagnostics: "diagnostics" };
 const settingsPages: Array<{ id: Page; section?: SettingsSection; label: MessageKey; navLabel?: MessageKey; icon: IconName }> = [
   { id: "settings", section: "input", label: "Input settings", icon: "microphone" },
   { id: "settings", section: "shortcuts", label: "Voice mode shortcuts", navLabel: "Shortcuts", icon: "keyboard" },
   { id: "settings", section: "writing", label: "Writing and translation", icon: "writing" },
   { id: "models", label: "Models", icon: "model" },
-  { id: "api-keys", label: "API keys", icon: "key" },
   { id: "privacy", label: "Privacy", icon: "shield" },
   { id: "settings", section: "general", label: "General", icon: "appearance" },
 ];
@@ -251,12 +246,10 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
     ?? pages.find(item => item.id === page)?.label ?? "Home";
   // Set when Setup sends the user to Models, so they can come back to it.
   const [returnToSetup, setReturnToSetup] = useState(false);
-  const [highlightedApiKeyProvider, setHighlightedApiKeyProvider] = useState<CredentialProvider | null>(null);
   useEffect(() => {
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
-    if (page !== "models" && page !== "privacy" && page !== "api-keys") setReturnToSetup(false);
-    if (page !== "api-keys") setHighlightedApiKeyProvider(null);
+    if (page !== "models" && page !== "privacy") setReturnToSetup(false);
   }, [page, settingsSection]);
   const [state, setState] = useState<AppState>({
     phase: "idle",
@@ -963,7 +956,6 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             settings={settings}
             devices={devices}
             onRefreshDevices={() => void refreshDevices()}
-            onOpenApiKeys={() => setPage("api-keys")}
             recording={state.phase === "recording"}
             onSave={(patch) => void saveSettings(patch)}
           />
@@ -972,7 +964,6 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         {settingsArea && (
           <div className="settings-stack" hidden={page !== "models"}>{returnToSetup && <button className="text-button back-link" onClick={() => setPage("setup")}><span aria-hidden="true">←</span> {t("Back to setup")}</button>}<ModelsPage
             onOpenLogs={() => void openLogs()}
-            onOpenApiKeys={() => { setHighlightedApiKeyProvider("speech"); setPage("api-keys"); }}
             gpu={gpu}
             settings={settings}
             asrBackendOptions={asrBackendOptions}
@@ -980,15 +971,16 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             model={model}
             progress={modelProgress}
             onConfigureModel={(configuration) => void prepareModel(configuration)}
+            onSaveSettings={(patch) => void saveSettings(patch)}
             onSaveCustomModel={saveCustomModel}
             onDiagnoseGpu={() => void diagnoseGpu()}
           /></div>
         )}
 
         {settingsArea && (
-          <div className="settings-stack" hidden={page !== "api-keys"}>
+          <div className="settings-stack" hidden={page !== "privacy"}>
             {returnToSetup && <button className="text-button back-link" onClick={() => setPage("setup")}><span aria-hidden="true">←</span> {t("Back to setup")}</button>}
-            <ApiKeySettings settings={settings} highlightedProvider={highlightedApiKeyProvider} />
+            <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
           </div>
         )}
 
@@ -1048,13 +1040,6 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             onDeleteLearned={() => void deleteLearned()}
             onRejectCandidate={(id) => void rejectCandidate(id)}
           />
-        )}
-
-        {page === "privacy" && (
-          <div className="settings-stack">
-            {returnToSetup && <button className="text-button back-link" onClick={() => setPage("setup")}><span aria-hidden="true">←</span> {t("Back to setup")}</button>}
-            <PrivacyPage settings={settings} settingsLoaded={settingsLoaded} onSave={(patch) => void saveSettings(patch)} />
-          </div>
         )}
 
         {page === "diagnostics" && (
