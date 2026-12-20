@@ -11,19 +11,23 @@ use crate::types::AppPhase;
 
 const WINDOW_LABEL: &str = "recording-overlay";
 /// Wide enough for the label, the waveform, and the cancel button.
-const RECORDING_WIDTH: f64 = 200.0;
+const RECORDING_WIDTH: f64 = 244.0;
 /// Adds Voice Translate's target-language control.
-const TRANSLATION_WIDTH: f64 = 314.0;
+const TRANSLATION_WIDTH: f64 = 344.0;
 const RECORDING_HEIGHT: f64 = 48.0;
 const NOTICE_WIDTH: f64 = 380.0;
-const NOTICE_HEIGHT: f64 = 64.0;
+const NOTICE_HEIGHT: f64 = 72.0;
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 const CONFIRMATION_DURATION: Duration = Duration::from_millis(1_200);
 pub(crate) const DICTATION_INSERTED: &str = "dictation_inserted";
 /// Failure and warning sentences are longer than insertion outcomes; the
 /// overlay wraps them over up to three lines.
 const MESSAGE_NOTICE_WIDTH: f64 = 420.0;
-const MESSAGE_NOTICE_HEIGHT: f64 = 84.0;
+const MESSAGE_NOTICE_HEIGHT: f64 = 92.0;
+/// Transparent gutter on all four sides so the floating drop shadow renders
+/// unclipped inside the window. Matches `.recording-overlay-body` padding.
+const SHADOW_PAD: f64 = 12.0;
+/// Distance from the visible HUD card's bottom edge to the work area bottom.
 const BOTTOM_MARGIN: f64 = 24.0;
 /// A refused hotkey press is flashed inside the live view this long.
 const HINT_DURATION: Duration = Duration::from_secs(3);
@@ -40,7 +44,7 @@ pub(crate) const SMART_ROUTE_DURATION: Duration = Duration::from_millis(2_500);
 /// subtitle under the recording controls. The size holds from recording
 /// start through processing, so the window never grows when text arrives.
 const SUBTITLE_WIDTH: f64 = 360.0;
-const SUBTITLE_HEIGHT: f64 = 78.0;
+const SUBTITLE_HEIGHT: f64 = 88.0;
 
 /// Advanced by every phase change and notice. A notice timer hides the window
 /// only if nothing replaced its notice, so it never hides a later recording.
@@ -108,9 +112,10 @@ fn foreground_window() -> Option<isize> {
 }
 
 pub(crate) fn create(app: &AppHandle) -> tauri::Result<()> {
+    let (initial_width, initial_height) = window_size((RECORDING_WIDTH, RECORDING_HEIGHT));
     let window = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
         .title("Recording")
-        .inner_size(RECORDING_WIDTH, RECORDING_HEIGHT)
+        .inner_size(initial_width, initial_height)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
@@ -605,28 +610,35 @@ fn place(window: &WebviewWindow, logical_size: (f64, f64)) -> tauri::Result<()> 
     Ok(())
 }
 
-/// The physical position and size of a `logical_size` overlay centered at
-/// the bottom of `work_area`, `BOTTOM_MARGIN` above its edge. The overlay
-/// never leaves the work area: on a narrow or short one (high DPI, a large
-/// taskbar) it is shrunk to fit and, when the margin does not fit, pinned to
-/// the work area's top. An invalid scale factor counts as 100%.
+/// Adds the transparent shadow gutter on all four sides of a HUD size.
+fn window_size((width, height): (f64, f64)) -> (f64, f64) {
+    (width + SHADOW_PAD * 2.0, height + SHADOW_PAD * 2.0)
+}
+
+/// The physical position and size of a `logical_size` HUD card (padded by
+/// `SHADOW_PAD` on all four sides for its drop shadow) centered at the bottom
+/// of `work_area`, with the visible card `BOTTOM_MARGIN` above its edge. The
+/// overlay never leaves the work area: on a narrow or short one (high DPI, a
+/// large taskbar) it is shrunk to fit and, when the margin does not fit,
+/// pinned to the work area's top. An invalid scale factor counts as 100%.
 fn placement(
     work_area: Rect,
     scale_factor: f64,
-    (width, height): (f64, f64),
+    hud_size: (f64, f64),
 ) -> ((i32, i32), (u32, u32)) {
     let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
     } else {
         1.0
     };
+    let (width, height) = window_size(hud_size);
     // At least one pixel, unless the work area itself is empty.
     let physical = |length: f64, limit: u32| {
         ((length * scale_factor).round() as u32).clamp(limit.min(1), limit)
     };
     let width = physical(width, work_area.width);
     let height = physical(height, work_area.height);
-    let bottom_margin = (BOTTOM_MARGIN * scale_factor).round() as i64;
+    let bottom_margin = ((BOTTOM_MARGIN - SHADOW_PAD).max(0.0) * scale_factor).round() as i64;
     let x = i64::from(work_area.x) + i64::from((work_area.width - width) / 2);
     let bottom = i64::from(work_area.y) + i64::from(work_area.height);
     let y = bottom
@@ -873,14 +885,16 @@ mod tests {
             width: 2560,
             height: 1400,
         };
-        // 200x48 logical at 150%: 300x72 physical, 36 px margin.
+        // 244x48 HUD + 12px gutter = 268x72 logical.
+        // At 150%: 402x108 physical, window bottom margin 18px (card 36px).
         assert_eq!(
-            placement(work_area, 1.5, (200.0, 48.0)),
-            ((-2560 + 1130, -360 + 1400 - 72 - 36), (300, 72))
+            placement(work_area, 1.5, (RECORDING_WIDTH, RECORDING_HEIGHT)),
+            ((-2560 + 1079, -360 + 1400 - 108 - 18), (402, 108))
         );
+        // At 100%: 268x72 physical, window bottom margin 12px (card 24px).
         assert_eq!(
-            placement(work_area, 1.0, (200.0, 48.0)),
-            ((-2560 + 1180, -360 + 1400 - 48 - 24), (200, 48))
+            placement(work_area, 1.0, (RECORDING_WIDTH, RECORDING_HEIGHT)),
+            ((-2560 + 1146, -360 + 1400 - 72 - 12), (268, 72))
         );
     }
 
@@ -903,46 +917,47 @@ mod tests {
 
     #[test]
     fn placement_converts_fractional_and_high_dpi_scales() {
-        // 125%: 250x60 physical, 30 px margin.
+        // 125%: (244+24)x(48+24) = 268x72 -> 335x90 physical, 15px window margin (30px card margin).
         let work_area = rect(0, 0, 1920, 1040);
-        let placed = placement(work_area, 1.25, (200.0, 48.0));
-        assert_eq!(placed, ((835, 1040 - 60 - 30), (250, 60)));
+        let placed = placement(work_area, 1.25, (RECORDING_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(placed, ((792, 1040 - 90 - 15), (335, 90)));
         assert_inside(work_area, placed);
-        // 175%: 350x84 physical, 42 px margin.
+        // 175%: 268x72 -> 469x126 physical, 21px window margin (42px card margin).
         let work_area = rect(0, 0, 3840, 2080);
-        let placed = placement(work_area, 1.75, (200.0, 48.0));
-        assert_eq!(placed, ((1745, 2080 - 84 - 42), (350, 84)));
+        let placed = placement(work_area, 1.75, (RECORDING_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(placed, ((1685, 2080 - 126 - 21), (469, 126)));
         assert_inside(work_area, placed);
-        // 200% with Voice Translate's width: 628x96 physical, 48 px margin.
+        // 200% with Voice Translate's width: (344+24)x(48+24) = 368x72 -> 736x144 physical, 24px window margin (48px card margin).
         let work_area = rect(0, 0, 3840, 2088);
         let placed = placement(work_area, 2.0, (TRANSLATION_WIDTH, RECORDING_HEIGHT));
-        assert_eq!(placed, ((1606, 2088 - 96 - 48), (628, 96)));
+        assert_eq!(placed, ((1552, 2088 - 144 - 24), (736, 144)));
         assert_inside(work_area, placed);
     }
 
     #[test]
     fn placement_respects_a_work_area_moved_by_a_top_or_left_taskbar() {
         let top_taskbar = rect(0, 48, 1920, 1032);
-        let placed = placement(top_taskbar, 1.0, (200.0, 48.0));
-        assert_eq!(placed, ((860, 48 + 1032 - 48 - 24), (200, 48)));
+        let placed = placement(top_taskbar, 1.0, (RECORDING_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(placed, ((826, 48 + 1032 - 72 - 12), (268, 72)));
         assert_inside(top_taskbar, placed);
 
         let left_taskbar = rect(62, 0, 1858, 1080);
-        let placed = placement(left_taskbar, 1.0, (200.0, 48.0));
-        assert_eq!(placed, ((62 + 829, 1080 - 48 - 24), (200, 48)));
+        let placed = placement(left_taskbar, 1.0, (RECORDING_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(placed, ((62 + 795, 1080 - 72 - 12), (268, 72)));
         assert_inside(left_taskbar, placed);
     }
 
     #[test]
     fn placement_shrinks_the_overlay_to_a_narrow_work_area() {
-        // 420 logical at 200% is 840 physical, wider than the work area.
+        // (420+24) logical at 200% is 888 physical, wider than the work area.
+        // (92+24) logical at 200% is 232 physical, 24px window margin.
         let work_area = rect(100, 0, 500, 1000);
         let placed = placement(
             work_area,
             2.0,
             (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
         );
-        assert_eq!(placed, ((100, 1000 - 168 - 48), (500, 168)));
+        assert_eq!(placed, ((100, 1000 - 232 - 24), (500, 232)));
         assert_inside(work_area, placed);
     }
 
@@ -955,24 +970,27 @@ mod tests {
             1.5,
             (MESSAGE_NOTICE_WIDTH, MESSAGE_NOTICE_HEIGHT),
         );
-        assert_eq!(placed, ((645, 200), (630, 100)));
+        assert_eq!(placed, ((627, 200), (666, 100)));
         assert_inside(work_area, placed);
         // Fits, but not with the margin: pinned to the top, height kept.
-        let placed = placement(rect(0, 200, 1920, 80), 1.0, (200.0, 64.0));
-        assert_eq!(placed, ((860, 200), (200, 64)));
-        assert_inside(rect(0, 200, 1920, 80), placed);
+        let placed = placement(rect(0, 200, 1920, 100), 1.0, (RECORDING_WIDTH, 72.0));
+        assert_eq!(placed, ((826, 200), (268, 96)));
+        assert_inside(rect(0, 200, 1920, 100), placed);
         // An empty work area yields an empty overlay at its origin.
-        let empty = placement(rect(10, 20, 0, 0), 1.0, (200.0, 48.0));
+        let empty = placement(rect(10, 20, 0, 0), 1.0, (RECORDING_WIDTH, RECORDING_HEIGHT));
         assert_eq!(empty, ((10, 20), (0, 0)));
     }
 
     #[test]
     fn placement_treats_an_invalid_scale_factor_as_100_percent() {
         let work_area = rect(0, 0, 1920, 1040);
-        let expected = placement(work_area, 1.0, (200.0, 48.0));
-        assert_eq!(expected, ((860, 1040 - 48 - 24), (200, 48)));
+        let expected = placement(work_area, 1.0, (RECORDING_WIDTH, RECORDING_HEIGHT));
+        assert_eq!(expected, ((826, 1040 - 72 - 12), (268, 72)));
         for scale_factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(placement(work_area, scale_factor, (200.0, 48.0)), expected);
+            assert_eq!(
+                placement(work_area, scale_factor, (RECORDING_WIDTH, RECORDING_HEIGHT)),
+                expected
+            );
         }
     }
 

@@ -81,91 +81,192 @@ button, input, select, textarea { font: inherit; }
 button { color: inherit; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; background: var(--surface-raised); cursor: pointer; }
 
 .recording-overlay-body {
+  width: 100vw;
+  height: 100vh;
   min-width: 0;
   min-height: 0;
+  padding: 12px;
   overflow: hidden;
   background: transparent;
 }
-.ask-answer-panel { min-width: 0; min-height: 0; padding: 22px; background: var(--surface-raised); }
-.ask-answer-text { min-height: 120px; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.55; }
-.ask-answer-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.ask-answer-status { color: var(--text-muted); font-size: 12px; font-style: italic; margin: 0 0 6px; }
-.ask-answer-preview { color: var(--text-muted); border-left: 3px dashed var(--border); padding-left: 10px; }
-.recording-overlay {
-  width: 100vw;
+.recording-overlay-body #root {
+  width: 100%;
+  height: 100%;
+}
+.ask-answer-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-raised);
+}
+.ask-answer-panel {
+  width: 100%;
   height: 100vh;
+  max-width: none;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--surface-raised);
+}
+.ask-answer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.ask-answer-header .eyebrow { margin: 0; }
+.ask-answer-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ask-answer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  margin-top: 0;
+}
+.ask-answer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.ask-answer-spinner {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: processing-spin .9s linear infinite;
+}
+.ask-answer-preview {
+  color: var(--text-muted);
+  border-left: 2px solid var(--accent-border);
+  padding-left: 12px;
+}
+.recording-overlay {
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
-  justify-content: center;
-  padding: 0 15px;
+  justify-content: space-between;
+  padding: 0 10px 0 16px;
   border: 1px solid var(--border);
-  border-radius: 18px;
-  background: linear-gradient(135deg, var(--surface-raised), var(--surface-subtle));
-  box-shadow: 0 10px 34px var(--overlay-shadow), inset 0 1px var(--overlay-highlight);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  box-shadow: 0 3px 10px var(--overlay-shadow), 0 1px 2px rgba(0, 0, 0, .08), inset 0 1px 0 var(--overlay-highlight);
   color: var(--text);
   user-select: none;
 }
+.recording-leading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
 .recording-live-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
   background: #ff5c64;
-  box-shadow: 0 0 0 5px rgba(255, 92, 100, .11), 0 0 14px rgba(255, 92, 100, .65);
+  box-shadow: 0 0 0 3px rgba(255, 92, 100, .14);
   animation: recording-pulse 1.8s ease-in-out infinite;
 }
 .recording-overlay-label {
+  min-width: 0;
   font-size: 13px;
-  font-weight: 700;
-  letter-spacing: .01em;
+  font-weight: 600;
+  letter-spacing: .005em;
+}
+.recording .recording-overlay-label,
+.notice.confirmed .recording-overlay-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .recording-wave {
-  height: 17px;
+  height: 18px;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 2px;
-  margin-left: 1px;
+  gap: 2.5px;
+  margin-left: 0;
 }
 .recording-wave i {
-  width: 2px;
+  width: 2.5px;
   height: 17px;
-  border-radius: 2px;
+  border-radius: 999px;
   background: var(--accent);
   transform-origin: center;
   will-change: transform, opacity;
   transition: transform 80ms linear, opacity 80ms linear;
 }
 .translation-target-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
   border: 1px solid var(--accent-border);
   border-radius: 999px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   background: var(--accent-soft);
   color: var(--accent-strong);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background .14s ease, border-color .14s ease;
 }
 .translation-target-button:hover { background: var(--accent-hover); }
 .overlay-cancel {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
-  margin-left: auto;
+  display: grid;
+  place-items: center;
+  margin-left: 0;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
-  font-size: 16px;
-  line-height: 1;
   cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, color .14s ease;
 }
 .overlay-hint {
   min-width: 0;
   overflow: hidden;
   color: var(--warning);
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -175,13 +276,18 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
 .translation-direction { text-align: center; color: var(--text-muted); }
 .recording-overlay.processing {
   justify-content: flex-start;
+  padding: 6px 10px 6px 14px;
   gap: 10px;
 }
+.recording-overlay.processing.with-subtitle {
+  padding: 10px 14px;
+  border-radius: 16px;
+}
 .processing-spinner {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
-  border: 2px solid var(--border);
+  border: 1.75px solid var(--border);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: processing-spin 1s linear infinite;
@@ -190,59 +296,89 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   min-width: 0;
   flex: 1;
   display: grid;
-  gap: 2px;
+  gap: 1px;
 }
 .processing .recording-overlay-label {
+  overflow: hidden;
   color: var(--accent-strong);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 15px;
-  letter-spacing: .01em;
+  line-height: 16px;
+  letter-spacing: .005em;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .correction-preview {
   display: block;
   overflow: hidden;
   color: var(--text);
-  font-size: 10px;
-  line-height: 13px;
+  font-size: 11px;
+  line-height: 15px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .correction-preview.pending { color: var(--text-muted); }
-/* A wait hint in the processing view keeps the warning color and wraps to
-   two lines instead of hiding its instruction behind an ellipsis. */
+/* A wait hint in the processing view keeps the warning color. Compact 48px
+   processing stays on one line; the taller 88px card wraps to two lines. */
 .correction-preview.overlay-hint {
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recording-overlay.processing.with-subtitle .correction-preview.overlay-hint {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  color: var(--warning);
-  font-size: 10px;
-  line-height: 13px;
   white-space: normal;
 }
-/* The controls keep their row; the subtitle wraps below them in the taller
-   window the backend sizes for takes with live recognition. */
+/* The controls stay on a top row; the subtitle sits below a hairline divider
+   in the taller card the backend sizes for takes with live recognition. */
 .recording-overlay.recording.with-subtitle {
-  flex-wrap: wrap;
-  align-content: center;
-  row-gap: 4px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  padding: 8px 14px;
+  gap: 5px;
+  border-radius: 16px;
+}
+.overlay-top-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 26px;
 }
 .live-subtitle {
-  flex: 0 0 100%;
   min-width: 0;
-  height: 32px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  align-items: end;
-  gap: 6px;
+  align-items: start;
+  gap: 8px;
   color: var(--text);
   font-size: 12px;
   line-height: 16px;
 }
-.live-subtitle-label { color: var(--text-muted); font-weight: 600; }
-/* Clip older words without hiding the draft label. */
+.recording-overlay.recording.with-subtitle .live-subtitle {
+  width: 100%;
+  height: 39px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+.recording-overlay.recording.with-subtitle .live-subtitle:empty {
+  border-top-color: transparent;
+}
+.live-subtitle-label {
+  color: var(--text-subtle);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+/* Clip older words without hiding the draft label or pushing 1-line text down. */
 .live-subtitle-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -254,10 +390,13 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   /* The main window's toast rule (.notice) must not move or restyle the
      overlay notice, which fills its own small window. */
   position: static;
-  width: 100vw;
-  padding: 0 15px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, var(--surface-raised), var(--surface-subtle));
+  width: 100%;
+  height: 100%;
+  padding: 10px 14px;
+  gap: 10px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--warning-soft) 34%, var(--surface-raised));
+  box-shadow: 0 3px 10px var(--overlay-shadow), 0 1px 2px rgba(0, 0, 0, .08), inset 0 1px 0 var(--overlay-highlight);
   color: var(--text);
   animation: none;
   justify-content: flex-start;
@@ -268,43 +407,92 @@ button { color: inherit; border: 1px solid var(--border); border-radius: 8px; pa
   overflow: hidden;
   color: var(--text);
   font-size: 11px;
-  line-height: 14px;
+  line-height: 15px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
-.recording-overlay.notice.failed { border-color: var(--error-border); }
+.recording-overlay.notice.failed {
+  background: color-mix(in srgb, var(--error-soft) 36%, var(--surface-raised));
+  border-color: var(--error-border);
+}
 .recording-overlay.notice.confirmed {
+  padding: 0 16px;
+  gap: 8px;
   justify-content: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--success-soft) 38%, var(--surface-raised));
   border-color: var(--success-border);
   color: var(--success);
 }
 .recording-overlay.notice.confirmed .processing-copy { flex: 0 1 auto; }
 .recording-overlay.notice.confirmed .recording-overlay-label { color: inherit; font-size: 13px; }
 .notice-mark {
-  width: 9px;
-  height: 9px;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
+  display: grid;
+  place-items: center;
   border-radius: 50%;
-  background: var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
 }
-.notice.failed .notice-mark { background: var(--error); }
+.notice.failed .notice-mark {
+  background: var(--error-soft);
+  color: var(--error);
+}
+.notice.confirmed .notice-mark {
+  background: var(--success-soft);
+  color: var(--success);
+}
 .notice .recording-overlay-label {
   color: var(--warning);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 15px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .notice.failed .recording-overlay-label { color: var(--error); }
-.insertion-recovery { display: grid; justify-items: center; gap: 2px; flex: 0 0 auto; }
-.insertion-recovery button { padding: 5px 8px; font-size: 12px; }
-.insertion-recovery span { color: var(--text-muted); font-size: 10px; }
-.recording-overlay.notice.sent { border-color: var(--accent-border); }
-.notice.sent .notice-mark { background: var(--accent); }
+.insertion-recovery {
+  min-width: 108px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.insertion-recovery button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.insertion-recovery span {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.recording-overlay.notice.sent {
+  background: color-mix(in srgb, var(--accent-soft) 36%, var(--surface-raised));
+  border-color: var(--accent-border);
+}
+.notice.sent .notice-mark {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
 .notice.sent .recording-overlay-label { color: var(--accent-strong); }
 .notice-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--text-muted);
-  font-size: 10px;
-  line-height: 13px;
+  font-size: 11px;
+  line-height: 15px;
 }
 .history-insertion {
   border: 1px solid var(--border);

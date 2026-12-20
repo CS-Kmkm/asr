@@ -35,9 +35,11 @@ const shapes = {
   translate: <><path d="M2 5h12M8 2v3M4 5c0 5 6 9 9 10M12 5c0 5-6 9-10 10M14 22l4-11 4 11M16 18h4" /></>,
   ask: <><path d="M21 12a9 9 0 0 1-9 9H3v-9a9 9 0 1 1 18 0Z" /><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4M12 17h.01" /></>,
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+  alert: <><path d="M12 7v6" /><path d="M12 17h.01" /></>,
+  info: <><path d="M12 11v6" /><path d="M12 7h.01" /></>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof shapes;
-export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{shapes[name]}</svg>;
+export function Icon({ name, size = 20, strokeWidth = 1.7 }: { name: IconName; size?: number; strokeWidth?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{shapes[name]}</svg>;
 }

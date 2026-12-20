@@ -18,6 +18,12 @@ export function AskAnswerPanel() {
   const previewEndedRef = useRef(0);
   const previewRef = useRef(0);
   useEffect(() => {
+    document.body.classList.add("ask-answer-body");
+    return () => {
+      document.body.classList.remove("ask-answer-body");
+    };
+  }, []);
+  useEffect(() => {
     let active = true;
     const showAnswer = (value: AskAnswer) => {
       operationRef.current = value.operationId;
@@ -77,12 +83,22 @@ export function AskAnswerPanel() {
   // Partial text is never copyable or announced: only the validated answer
   // enters the polite live region, once, when it replaces the preview.
   return <main className="ask-answer-panel" aria-busy={previewing}>
-    <p className="eyebrow">{t("Ask Anything")}</p>
-    {previewing && <>
-      <p className="ask-answer-status">{t("Generating answer…")}</p>
+    <div className="ask-answer-header">
+      <p className="eyebrow">{t("Ask Anything")}</p>
+      {previewing && (
+        <p className="ask-answer-status">
+          <span className="ask-answer-spinner" aria-hidden="true" />
+          <span>{t("Generating answer…")}</span>
+        </p>
+      )}
+    </div>
+    {previewing && (
       <div className="ask-answer-text ask-answer-preview" aria-live="off" data-operation-id={preview.operationId}>{preview.text}</div>
-    </>}
+    )}
     <div className="ask-answer-text" aria-live="polite" hidden={previewing}>{displayedAnswer}</div>
-    <div className="ask-answer-actions"><button className="secondary" type="button" disabled={!answerReady} onClick={() => void copyToClipboard(displayedAnswer)}>{t("Copy")}</button><button className="secondary" type="button" disabled={!answerReady} onClick={() => void dismiss()}>{t("Dismiss")}</button></div>
+    <div className="ask-answer-actions">
+      <button className="primary" type="button" disabled={!answerReady} onClick={() => void copyToClipboard(displayedAnswer)}>{t("Copy")}</button>
+      <button className="secondary" type="button" disabled={!answerReady} onClick={() => void dismiss()}>{t("Dismiss")}</button>
+    </div>
   </main>;
 }

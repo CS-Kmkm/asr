@@ -1,6 +1,7 @@
 import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { cancelRecording, copyFailedInsertion, cycleVoiceTranslationTarget } from "../api";
+import { Icon } from "../components/Icon";
 import { insertionDetailLabels, insertionOutcomeNotices, isAppMessage, translateAppMessage, useI18n, type MessageKey } from "../i18n";
 import type { AppState, AudioLevel, LiveSubtitle } from "../types";
 
@@ -299,7 +300,9 @@ export function RecordingOverlay() {
     const failed = notice.severity === "failure";
     return (
       <div className={`recording-overlay notice message${failed ? " failed" : ""}`} role="alert" aria-live="assertive">
-        <span className="notice-mark" aria-hidden="true" />
+        <span className="notice-mark" aria-hidden="true">
+          <Icon name={failed ? "close" : "alert"} size={12} strokeWidth={2.4} />
+        </span>
         <div className="processing-copy">
           <span className="recording-overlay-label">{t(failed ? "Not completed" : "Completed with a warning")}</span>
           <span className="notice-detail">
@@ -323,7 +326,9 @@ export function RecordingOverlay() {
     const detailKey = notice.detail ? insertionDetailLabels[notice.detail] : undefined;
     return (
       <div className={`recording-overlay notice${confirmed ? " confirmed" : failed ? " failed" : sent ? " sent" : ""}`} role={failed ? "alert" : "status"} aria-live={failed ? "assertive" : "polite"}>
-        {confirmed ? <span aria-hidden="true">✓</span> : <span className="notice-mark" aria-hidden="true" />}
+        <span className="notice-mark" aria-hidden="true">
+          <Icon name={confirmed ? "check" : failed ? "close" : sent ? "info" : "alert"} size={confirmed ? 13 : 12} strokeWidth={2.4} />
+        </span>
         <div className="processing-copy">
           <span className="recording-overlay-label">{outcomeKey ? t(outcomeKey) : notice.outcome}</span>
           {notice.detail && <span className="notice-detail">{detailKey ? t(detailKey) : notice.detail}</span>}
@@ -342,7 +347,7 @@ export function RecordingOverlay() {
       aria-label={t("Cancel (Esc)")}
       onClick={() => void cancelRecording().catch(() => undefined)}
     >
-      ×
+      <Icon name="close" size={13} strokeWidth={2.2} />
     </button>
   );
 
@@ -357,28 +362,26 @@ export function RecordingOverlay() {
   );
 
   if (phase === "recording") {
-    return (
-      <div
-        className={`recording-overlay recording${liveText !== null ? " with-subtitle" : ""}`}
-        role="status"
-        aria-label={t("Recording in progress")}
-      >
-        <span className="recording-live-dot" aria-hidden="true" />
-        <span
-          className={`recording-overlay-label${hint ? " overlay-hint" : ""}`}
-          role={hint ? "alert" : undefined}
-        >
-          {hint
-            ? translateAppMessage(language, hint)
-            : smartRoute
-            ? t(smartRoute)
-            : voiceMode.mode === "translate"
-            ? t("Translating")
-            : voiceMode.mode === "edit"
-              ? t("Editing")
-              : voiceMode.mode === "ask"
-                ? t("Ask Anything")
-              : t("Listening")}
+    const controls = (
+      <>
+        <span className="recording-leading">
+          <span className="recording-live-dot" aria-hidden="true" />
+          <span
+            className={`recording-overlay-label${hint ? " overlay-hint" : ""}`}
+            role={hint ? "alert" : undefined}
+          >
+            {hint
+              ? translateAppMessage(language, hint)
+              : smartRoute
+              ? t(smartRoute)
+              : voiceMode.mode === "translate"
+              ? t("Translating")
+              : voiceMode.mode === "edit"
+                ? t("Editing")
+                : voiceMode.mode === "ask"
+                  ? t("Ask Anything")
+                : t("Listening")}
+          </span>
         </span>
         <RecordingWaveform ref={waveformRef} />
         {voiceMode.mode === "translate" && voiceMode.targetLanguage && (
@@ -393,7 +396,21 @@ export function RecordingOverlay() {
           </button>
         )}
         {cancelButton}
-        {liveText !== null && subtitle(liveText)}
+      </>
+    );
+
+    return (
+      <div
+        className={`recording-overlay recording${liveText !== null ? " with-subtitle" : ""}`}
+        role="status"
+        aria-label={t("Recording in progress")}
+      >
+        {liveText !== null ? (
+          <>
+            <div className="overlay-top-row">{controls}</div>
+            {subtitle(liveText)}
+          </>
+        ) : controls}
       </div>
     );
   }
@@ -428,7 +445,7 @@ export function RecordingOverlay() {
                 : t("Processing");
 
   return (
-    <div className="recording-overlay processing" role="status" aria-live="polite">
+    <div className={`recording-overlay processing${liveText !== null ? " with-subtitle" : ""}`} role="status" aria-live="polite">
       <span className="processing-spinner" aria-hidden="true" />
       <div className="processing-copy">
         <span className="recording-overlay-label">{label}</span>
