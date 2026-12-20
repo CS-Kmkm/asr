@@ -193,6 +193,8 @@ test("a held recording rejected as quiet keeps one notice with an input-settings
   expect(within(notice).queryByRole("button", { name: /may be too quiet/ })).toBeNull();
   expect(within(notice).getByRole("button", { name: "Copy notification" })).toBeTruthy();
   fireEvent.click(within(notice).getByRole("button", { name: "Input settings" }));
+  expect((await screen.findByText("Audio and microphone")).closest("[hidden]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
   expect((await screen.findByText("Input gain")).closest("[hidden]")).toBeNull();
   // A repeated phase snapshot must not enqueue a second copy.
   await emit("app-state", {
@@ -224,6 +226,8 @@ test("quiet-input recovery opens the input section in Japanese", async () => {
   });
   const notice = view.container.querySelector(".notice")!;
   fireEvent.click(within(notice as HTMLElement).getByRole("button", { name: "入力設定" }));
+  expect((await screen.findByText("音声とマイク")).closest("[hidden]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "詳細設定" }));
   expect((await screen.findByText("入力ゲイン")).closest("[hidden]")).toBeNull();
 });
 

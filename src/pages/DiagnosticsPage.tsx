@@ -1,4 +1,4 @@
-import { HelpHint, IconButton, InfoCard } from "../components/ui";
+import { ActionButton, HelpHint, IconButton, InfoCard } from "../components/ui";
 import { useEffect, useState } from "react";
 import { copyToClipboard, getStorageDiagnostics, getWorkerHealth } from "../api";
 import type { AppState, GpuDiagnostics, StorageDiagnostics, WorkerHealth } from "../types";
@@ -64,10 +64,10 @@ export function DiagnosticsPage({
   }
   return <section className="diagnostics-page">
     <div className="diagnostics-actions">
-      <IconButton icon="model" label={t("Run GPU probe")} onClick={onDiagnoseGpu} />
-      {onOpenLogs && <IconButton icon="folder" label={t("Open diagnostic logs")} onClick={onOpenLogs} />}
-      <IconButton icon="database" label={t("Run database check")} disabled={checking} onClick={() => void refresh()} />
-      <IconButton icon="copy" label={t("Copy diagnostics")} disabled={!report || checking} onClick={() => void copyReport()} />
+      <ActionButton icon="model" label={t("Run GPU probe")} className="secondary" onClick={onDiagnoseGpu} />
+      {onOpenLogs && <ActionButton icon="folder" label={t("Open diagnostic logs")} onClick={onOpenLogs} />}
+      <ActionButton icon="database" label={t("Run database check")} disabled={checking} onClick={() => void refresh()} />
+      <ActionButton icon="copy" label={t("Copy diagnostics")} className="primary" disabled={!report || checking} onClick={() => void copyReport()} />
       <HelpHint label={t("Copy diagnostics")}>{t("Copied diagnostics contain status codes, software versions and hardware metadata. Audio, transcripts, clipboard contents, window titles, paths and API keys are excluded.")}</HelpHint>
       {copyStatus && <span role="status">{t(copyStatus === "copied" ? "Diagnostics copied" : "Diagnostics could not be copied")}</span>}
     </div>

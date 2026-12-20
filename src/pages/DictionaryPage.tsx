@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Empty, HelpHint, IconButton, Toggle } from "../components/ui";
+import { ActionButton, Empty, HelpHint, IconButton, Toggle } from "../components/ui";
 import { dictionaryModes, type CandidateScope, type DictionaryCandidate, type DictionaryEntry, type DictionaryEntryInput, type DictionaryMode } from "../types";
 import { useI18n, type MessageKey } from "../i18n";
 
@@ -141,7 +141,7 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
     <div className="dictionary-toolbar" ref={toolbarRef}>
       <input type="search" aria-label={t("Search dictionary")} placeholder={t("Search dictionary")} value={query} onChange={(event) => setQuery(event.target.value)} />
       <select aria-label={t("Dictionary source")} value={source} onChange={(event) => setSource(event.target.value as typeof source)}><option value="all">{t("All")}</option><option value="auto">{t("Auto-added")}</option><option value="manual">{t("Manually-added")}</option><option value="learned">{t("Learned from edits")}</option></select>
-      {!editorOpen && <IconButton icon="add" label={t("Add entry")} className="primary" onClick={(event) => { setEditing(null); setForm(emptyForm); openEditor(event.currentTarget); }} />}
+      {!editorOpen && <ActionButton icon="add" label={t("Add entry")} className="primary" onClick={(event) => { setEditing(null); setForm(emptyForm); openEditor(event.currentTarget); }} />}
     </div>
     <details className="utility-disclosure"><summary>{t("Import CSV")}</summary><HelpHint label={t("Import CSV")}>{t("CSV format help")}</HelpHint><input aria-label={t("Import CSV")} ref={importInput} type="file" accept=".csv,text/csv" onChange={(event) => void importFile(event.target.files?.[0])} /></details>
     {importError && <p role="alert">{t("CSV encoding error")}</p>}
@@ -156,12 +156,12 @@ export function DictionaryPage({ entries, candidates, onAdd, onUpdate, onDelete,
       <div className="setting-row"><div><strong>{t("Priority")}</strong></div><input ref={priorityInput} type="number" step={1} min={Math.min(PRIORITY_MIN, storedPriority ?? 0)} max={Math.max(PRIORITY_MAX, storedPriority ?? 0)} aria-label={t("Priority")} aria-invalid={priorityInvalid} value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })} /></div>
       {priorityInvalid && <p className="settings-error" role="alert">{priorityMessage}</p>}
       <ModeChoice value={form.modes} onChange={(modes) => setForm({ ...form, modes })} />
-      <div><IconButton icon={editing === null ? "add" : "save"} label={editing === null ? t("Add entry") : t("Save entry")} className="primary" type="submit" /><IconButton icon="close" label={t("Cancel")} type="button" onClick={closeEditor} /></div>
+      <div><ActionButton icon={editing === null ? "add" : "save"} label={editing === null ? t("Add entry") : t("Save entry")} className="primary" type="submit" /><IconButton icon="close" label={t("Cancel")} type="button" onClick={closeEditor} /></div>
     </form>
 
 
     {onToggleLearning && <div className="setting-row learning-settings">
-      <div className="setting-title"><strong>{t("Learn from my edits")}</strong><HelpHint label={t("Learning from your edits")}>{[t("Off by default. When on, you can submit an edit of a dictation in History. Only the changed word pair is kept as a suggestion for you to review; the edited text is not saved and nothing is learned from typing."), t("Suggestions from edits are stored only while History is on. Turning learning off deletes pending suggestions; applied entries stay until you delete them."), t("Applied entries are used like other dictionary entries, including in requests to the AI provider you selected.")].join("\n\n")}</HelpHint></div>
+      <div className="setting-title"><strong>{t("Learn from my edits")}</strong><HelpHint label={t("Learning from your edits")}>{[t("When on, you can submit an edit of a dictation in History. Only the changed word pair is kept for review; the edited text is not saved and nothing is learned from typing."), t("Suggestions from edits are stored only while History is on. Turning learning off deletes pending suggestions; applied entries stay until you delete them."), t("Applied entries are used like other dictionary entries, including in requests to the AI provider you selected.")].join("\n\n")}</HelpHint></div>
       <div><Toggle label={t("Learn from my edits")} checked={learning ?? false} onChange={onToggleLearning} />
       {onDeleteLearned && <IconButton icon="trash" label={t("Delete learned data")} className="danger-button" onClick={() => { if (window.confirm(t("Delete all suggestions and entries learned from your edits? Manually added entries stay."))) onDeleteLearned(); }} />}</div>
     </div>}

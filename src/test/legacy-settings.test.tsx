@@ -36,7 +36,7 @@ function pageFixture(initial: Partial<Settings> = {}, optimistic = true) {
  blur(placeholder: string,index = 0) { const field=input(placeholder,index);act(()=>{field.focus();field.blur();}); },
  key(placeholder: string,index: number,key: string) { const field=input(placeholder,index);act(()=>{field.focus();fireEvent.keyDown(field,{key});}); },
  select(index: number,value: string) { const selects=Array.from(view.container.querySelectorAll('select')).filter((select)=>select.querySelector('option[value="formal"]'));fireEvent.change(selects[index],{target:{value}}); },
- click(text: string) { fireEvent.click(queries.getByRole("button",{name:text})); },
+ click(text: string | RegExp) { fireEvent.click(queries.getByRole("button",{name:text})); },
  change(label: string,value: string) { fireEvent.change(byLabel(label),{target:{value}}); },
  shortcutBlur(label: string) { const field=byLabel(label);act(()=>{field.focus();field.blur();}); },
  shortcutKey(label: string,key: string) { const field=byLabel(label);act(()=>{field.focus();fireEvent.keyDown(field,{key});}); },
@@ -45,7 +45,11 @@ function pageFixture(initial: Partial<Settings> = {}, optimistic = true) {
  escWarnings() { return queries.queryAllByRole("note").length; },
  };
 }
-function profileFixture(initial: Partial<Settings> = {}) { return pageFixture({ personalizationEnabled: true, ...initial }); }
+function profileFixture(initial: Partial<Settings> = {}) {
+  const page = pageFixture({ personalizationEnabled: true, ...initial });
+  page.click(/^Style and personalization/);
+  return page;
+}
 function shortcutFixture(settings: Settings = structuredClone(defaultSettings)) { const page=pageFixture(settings,false);return {...page,settings,blur:page.shortcutBlur,key:page.shortcutKey,value:page.shortcutValue}; }
 function microphoneFixture() {
  pageFixture();

@@ -30,7 +30,13 @@ function cleanupAndRender(settings: Partial<Settings>) {
   return renderPage(settings);
 }
 
+function openDetails() {
+  const trigger = screen.queryByRole("button", { name: /^(Model details and hardware|モデル詳細とハードウェア)$/ });
+  if (trigger?.getAttribute("aria-expanded") === "false") fireEvent.click(trigger);
+}
+
 function details() {
+  openDetails();
   return within(screen.getByRole("region", { name: "Model details" }));
 }
 
@@ -118,6 +124,7 @@ test.each([
 
 test("Whisper details show CPU/CUDA, unpinned revision and a labeled device-wide memory peak", () => {
   renderPage({ asrBackend: "faster-whisper", modelId: null }, "ja");
+  openDetails();
   const facts = within(screen.getByRole("region", { name: "モデルの詳細" }));
   expect(facts.getByText("多言語（日本語を含む）")).toBeTruthy();
   expect(facts.getByText("CPU / CUDA（NVIDIA）")).toBeTruthy();
@@ -156,6 +163,7 @@ test("a refused removal shows the translated reason and keeps the file", async (
   vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.mocked(api.deleteAsrModelCache).mockRejectedValue(new Error("This model is loaded. Load a different model before removing its downloaded file."));
   renderPage({ asrBackend: "speech-cpp", modelId: "haas-ja-v1.0" }, "ja");
+  openDetails();
   const facts = within(screen.getByRole("region", { name: "モデルの詳細" }));
   const remove = await facts.findByRole("button", { name: "ダウンロードを削除" });
   await act(async () => { fireEvent.click(remove); });
@@ -203,6 +211,7 @@ test("the ONNX Runtime adapter offers its pinned model, a speech device and Japa
   const onConfigureModel = vi.fn();
   renderPage({ asrBackend: "sherpa-onnx", modelId: null }, "en", { onConfigureModel });
   expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("reazonspeech-k2-v2");
+  openDetails();
   expect(screen.getByRole("combobox", { name: "Speech device" })).toBeTruthy();
   const facts = details();
   expect(facts.getByText("Japanese only")).toBeTruthy();

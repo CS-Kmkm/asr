@@ -14,9 +14,15 @@ vi.mock("../api", async (original) => ({ ...await original<typeof import("../api
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(setShortcutCapture).mockResolvedValue(undefined); vi.mocked(getSettingsRepairStatus).mockResolvedValue([]); });
 afterEach(() => vi.useRealTimers());
 
+function expand(name: string | RegExp, index = 0) {
+  const trigger = screen.getAllByRole("button", { name })[index];
+  if (trigger.getAttribute("aria-expanded") === "false") fireEvent.click(trigger);
+}
+
 test("automatic routing requires opt-in and its controls cannot change during recording", () => {
   const save = vi.fn();
   const view = render(<I18nProvider language="en"><SettingsPage section="input" settings={defaultSettings} onSave={save} devices={[]} recording={false} /></I18nProvider>);
+  expand(/^Advanced/);
   const toggle = screen.getByRole("switch", { name: "Automatic voice mode" });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(screen.queryByRole("combobox", { name: "Decision model" })).toBeNull();
@@ -32,6 +38,7 @@ test("Smart Dictate/Edit is opt-in, fixed while recording and yields to automati
   const save = vi.fn();
   const view = (settings: typeof defaultSettings, recording = false) => <I18nProvider language="en"><SettingsPage section="input" settings={settings} onSave={save} devices={[]} recording={recording} /></I18nProvider>;
   const app = render(view(defaultSettings));
+  expand(/^Advanced/);
   const toggle = screen.getByRole("switch", { name: "Smart Dictate/Edit" });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle);
@@ -49,6 +56,7 @@ test("incremental final transcription is an opt-in for local speech backends onl
   const name = "Incremental final transcription (experimental)";
   const view = (settings: typeof defaultSettings) => <I18nProvider language="en"><SettingsPage section="input" settings={settings} onSave={save} devices={[]} recording={false} /></I18nProvider>;
   const app = render(view(defaultSettings));
+  expand(/^Advanced/);
   const toggle = screen.getByRole("switch", { name });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle);
@@ -87,6 +95,7 @@ test("Quiet / whisper mode is an opt-in shown off for legacy settings and fixed 
   expect(save).toHaveBeenCalledTimes(2);
   // The existing input processing controls stay alongside it.
   expect(screen.getByRole("slider", { name: "Noise suppression" })).toBeTruthy();
+  expand(/^Advanced/);
   expect(screen.getByRole("switch", { name: "Automatic gain" })).toBeTruthy();
   expect(screen.getByRole("slider", { name: "Input gain" })).toBeTruthy();
 });
@@ -98,7 +107,6 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   expect(screen.getByText("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Help: Quiet / whisper mode" }));
   const help = screen.getByRole("tooltip").textContent;
-  expect(help).toContain("Off by default.");
   expect(help).toContain("if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual");
   expect(help).toContain("Normal mode works exactly as before");
   expect(help).toContain("breath, rustling and other faint sounds are picked up more easily");
@@ -108,7 +116,6 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   expect(screen.getByText("小声や囁き声向けに、ゲイン・ノイズ抑制・発話検出をローカルで調整します。オフでは通常モードのままです。騒がしい場所では息や衣擦れの音を拾いやすくなります。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "ヘルプ: 小声・囁きモード" }));
   const jaHelp = screen.getByRole("tooltip").textContent;
-  expect(jaHelp).toContain("既定ではオフです。");
   expect(jaHelp).toContain("クラウド音声認識バックエンドを選択している場合、このモードで検出された録音は通常どおりその送信先へ送られます。");
   expect(jaHelp).toContain("オフのときは通常モードの動作は変わりません。");
   expect(jaHelp).toContain("騒がしい場所では背景の息づかいや衣擦れなどの小さな音を拾いやすくなる");
@@ -173,6 +180,7 @@ test("an unrelated saved snapshot cannot discard an incomplete environment-name 
 test("AI model, key variable and guidance fields never save per keystroke", () => {
   const save = vi.fn();
   render(<I18nProvider language="en"><AiCorrectionSettings settings={defaultSettings} onSave={save} /></I18nProvider>);
+  expand(/^Advanced/);
   for (const [name, value, key] of [["OpenAI model", "new-model", "openaiCorrectionModel"], ["OpenAI API key environment variable", "NEW_KEY", "openaiApiKeyEnvVar"], ["Additional style and tone guidance", "New guidance", "correctionInstruction"]]) {
     const input = screen.getByRole("textbox", { name });
     save.mockClear();
@@ -188,6 +196,7 @@ test("speculative correction is an opt-in whose copy states the extra request an
   const name = "Speculative correction (experimental)";
   const view = (settings: typeof defaultSettings) => <I18nProvider language="en"><AiCorrectionSettings settings={settings} onSave={save} /></I18nProvider>;
   const app = render(view(defaultSettings));
+  expand(/^Advanced/);
   const toggle = screen.getByRole("switch", { name });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle);
@@ -241,6 +250,7 @@ test("noise and reasoning sliders preserve every existing enum value", () => {
     if (noiseSuppression !== defaultSettings.noiseSuppression || index > 0) expect(save).toHaveBeenLastCalledWith({ noiseSuppression });
   }
   view.rerender(<I18nProvider language="en"><AiCorrectionSettings settings={{ ...defaultSettings, correctionProvider: "openai" }} onSave={save} /></I18nProvider>);
+  expand(/^Advanced/);
   const reasoning = screen.getByRole("slider", { name: "Reasoning effort" });
   save.mockClear();
   for (const [index, openaiReasoningEffort] of ["none", "low", "medium", "high", "xhigh", "max"].entries()) {
@@ -269,6 +279,7 @@ test("missing microphone remains selectable and settings controls have accessibl
   expect(screen.getByRole("option", { name: "Unavailable device" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Refresh microphones" }));
   expect(refresh).toHaveBeenCalledOnce();
+  expand(/^Advanced/, 0);
   expect(screen.getByRole("switch", { name: "Automatic gain" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Language" })).toBeTruthy();
   expect(document.documentElement.lang).toBe("en");
@@ -314,6 +325,7 @@ test("a recorder unmounted during activation releases the late native lease", as
 
 test("grouped selects and profile guidance have distinct accessible names", () => {
   render(<I18nProvider language="en"><SettingsPage settings={{ ...defaultSettings, personalizationEnabled: true, globalStyleProfile: { formality: "formal", detail: "concise", guidance: "" } }} onSave={vi.fn()} devices={[]} recording={false} /></I18nProvider>);
+  expand(/^Style and personalization/);
   for (const name of ["Current translation target", "Translation source language", "Global profile formality", "Global profile detail"]) expect(screen.getByRole("combobox", { name })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Global profile guidance" })).toBeTruthy();
 });
@@ -322,6 +334,7 @@ test("scoped profile fields show captions matching their names with Remove last 
   const save = vi.fn();
   const settings = { ...defaultSettings, personalizationEnabled: true, scopedStyleProfiles: [{ scope: "app:code", profile: { formality: "casual" as const, detail: "concise" as const, guidance: "" } }] };
   render(<I18nProvider language="en"><SettingsPage section="writing" settings={settings} onSave={save} devices={[]} recording={false} /></I18nProvider>);
+  expand(/^Style and personalization/);
   const scope = screen.getByRole("textbox", { name: "Applies to 1" });
   const row = scope.closest(".setting-row")!;
   expect([...row.querySelectorAll(".profile-field > span")].map(caption => caption.textContent)).toEqual(["Applies to", "Preset", "Formality", "Level of detail", "Guidance"]);
@@ -337,6 +350,7 @@ test("disabled personalization collapses its editor while preserving the guidanc
   const settings = { ...defaultSettings, globalStyleProfile: { formality: "formal" as const, detail: "concise" as const, guidance: "Saved" } };
   const view = (enabled: boolean) => <I18nProvider language="en"><SettingsPage section="writing" settings={{ ...settings, personalizationEnabled: enabled }} onSave={save} devices={[]} recording={false} /></I18nProvider>;
   const app = render(view(false));
+  expand(/^Style and personalization/);
   expect(screen.queryByRole("combobox", { name: "Global style preset" })).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "Personalization" }));
   expect(save).toHaveBeenCalledExactlyOnceWith({ personalizationEnabled: true });

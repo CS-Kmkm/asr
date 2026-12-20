@@ -161,6 +161,7 @@ test("Models applies the selected speech device and tracks confirmed settings ch
   const configure = vi.fn();
   const props = { settings: defaultSettings, gpu: null, asrBackendOptions: [], modelLoading: false, onConfigureModel: configure, onSaveCustomModel: async () => true, onDiagnoseGpu: vi.fn() };
   const app = render(<I18nProvider language="en"><ModelsPage {...props} /></I18nProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Model details and hardware" }));
   const device = screen.getByRole("combobox", { name: "Speech device" });
   expect(device).toHaveProperty("value", "");
   fireEvent.change(device, { target: { value: "cpu" } });

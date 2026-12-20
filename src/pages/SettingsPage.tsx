@@ -1,20 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { ShortcutField, normalizeShortcutText } from "../components/ShortcutField";
 import { GainSlider, StepSlider } from "../components/CommitField";
-import { HelpHint, IconButton, SettingRow, Toggle } from "../components/ui";
+import { ActionButton, CollapsibleSection, HelpHint, IconButton, SettingRow, SettingsGroup, Toggle } from "../components/ui";
 import { AiCorrectionSettings } from "../components/AiCorrectionSettings";
 import { RecentAppPicker } from "../components/RecentAppPicker";
 import { stylePresets, profileCategories } from "../stylePresets";
 import { SettingsRepairBanner } from "../components/SettingsRepairBanner";
 import type { AudioDevice, AudioLevel, ScopedStyleProfile, Settings, ShortcutAction, ShortcutMode, StyleProfile } from "../types";
 import { speechLocaleRegistry, translationLanguageRegistry, uiLocaleRegistry } from "../types";
-import { getShortcutWarning, startMicrophoneTest, stopMicrophoneTest } from "../api";
+import { getShortcutWarning, listenEvent, startMicrophoneTest, stopMicrophoneTest } from "../api";
 import { translateAppMessage, useI18n } from "../i18n";
 import { decisionConflictsWithAsr } from "../modelCatalog";
-import { ExecutionSettings } from "../components/ExecutionSettings";
+import { ExecutionSettings, isStreamingCapable } from "../components/ExecutionSettings";
 import { LearnedStyleList } from "../components/StyleLearning";
-import { LocalServerSettings } from "../components/LocalServerSettings";
 
 const translationLanguages = translationLanguageRegistry.map(({ code, label }) => [code, label] as const);
 
@@ -142,17 +140,17 @@ export function SettingsPage({
     void Promise.allSettled([
       // Levels arrive every 80 ms during any recording; only the microphone
       // test draws them, so ignore the rest instead of re-rendering the page.
-      listen<AudioLevel>("audio-level", ({ payload }) => {
+      listenEvent<AudioLevel>("audio-level", ({ payload }) => {
         if (testRunningRef.current) setLevel(payload);
       }),
       // Hiding the main window to the tray keeps this page mounted while the
       // backend releases the test, so reset the controls it left running.
-      listen("microphone-test-stopped", () => {
+      listenEvent("microphone-test-stopped", () => {
         testRunningRef.current = false;
         setTestRunning(false);
         setLevel({ rms: 0, peak: 0 });
       }),
-      listen<{ kind: string; message: string }>("status", ({ payload }) => {
+      listenEvent<{ kind: string; message: string }>("status", ({ payload }) => {
         if (payload.kind !== "microphone_test_failed") return;
         testRunningRef.current = false;
         setTestRunning(false);
@@ -302,187 +300,215 @@ export function SettingsPage({
   }
 
   const levelPercent = Math.round(Math.max(0, Math.min(1, Math.max(level.rms * 3.5, level.peak))) * 100);
+  const inputAdvancedActiveCount =
+    Number(settings.smartDictateEdit) +
+    Number(settings.automaticVoiceMode) +
+    Number(settings.liveTargetInsertion) +
+    Number(settings.asrBackend !== "openai-compatible" && settings.incrementalFinalAsr) +
+    Number(settings.asrBackend === "openai-compatible" && settings.qwenDemoStreaming) +
+    Number(isStreamingCapable(settings) && settings.statefulStreaming);
+  const learnedCount = settings.learnedStyleRules.length;
+  const styleBadge = learnedCount > 0
+    ? (settings.personalizationEnabled ? `${t("On")} · ${learnedCount}` : String(learnedCount))
+    : (settings.personalizationEnabled ? t("On") : undefined);
 
   return (
     <div className="settings-stack" hidden={section === "none"}>
       <SettingsRepairBanner settings={settings} />
-      {(section === "all" || section === "writing") && <LearnedStyleList settings={settings} />}
-      {(section === "all" || section === "writing") && settings.correctionProvider === "local" && <LocalServerSettings settings={settings} onSave={onSave} recording={recording} />}
-      <section className="panel" hidden={section !== "all" && section !== "input"}>
+      <section className="panel settings-stack" hidden={section !== "all" && section !== "input"}>
         {section === "all" && <h2>{t("Input settings")}</h2>}
-        <ExecutionSettings settings={settings} onSave={onSave} recording={recording} />
-        <SettingRow title={t("Speech language")} detail={t("Only the base language is used. VibeVoice ignores this setting.")}
-          detailMode={settings.asrBackend === "vibevoice" ? "inline" : "hint"}
-          control={<select value={settings.speechLocale ?? "auto"} onChange={(event) => onSave({ speechLocale: event.target.value === "auto" ? null : event.target.value as Settings["speechLocale"] })}>
-            <option value="auto">{t("Automatic detection")}</option>
-            {speechLocaleRegistry.map(({ tag, label }) => <option key={tag} value={tag}>{t(label)}</option>)}
-          </select>} />
-        <SettingRow title={t("Microphone")}
-          control={<div className="inline-control"><select value={settings.microphoneId ?? ""} onChange={(event) => {
-            if (testRunningRef.current) void stopTest();
-            onSave({ microphoneId: event.target.value || null });
-          }}>
-            <option value="">{t("System default")}</option>
-            {settings.microphoneId && !devices.some((device) => device.id === settings.microphoneId) && <option value={settings.microphoneId}>{t("Unavailable device")}</option>}
-            {devices.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? ` (${t("Default")})` : ""}</option>)}
-          </select>{onRefreshDevices && <IconButton icon="refresh" label={t("Refresh microphones")} onClick={onRefreshDevices} />}</div>} />
-        <SettingRow title={t("Microphone level test")} detail={t("Test the selected microphone. Audio is measured live and never saved.")}
-          control={<div className="microphone-test-control">
-            <button type="button" className={testRunning ? "secondary" : "primary"} disabled={recording || testStopping} onClick={() => void (testRunning ? stopTest() : startTest())}>
-              {testRunning ? t("Stop test") : t("Start test")}
-            </button>
-            <div className="microphone-level-track" role="meter" aria-label={t("Microphone input level")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={testRunning ? levelPercent : 0}>
-              <span style={{ width: `${testRunning ? levelPercent : 0}%` }} />
-            </div>
-          </div>} />
-        {testError && <p className="settings-error" role="alert">{translateAppMessage(language, testError)}</p>}
-        <SettingRow title={t("Interaction sounds")} detail={t("Play a brief local sound when recording starts and stops.")}
-          control={<Toggle checked={settings.interactionSounds} onChange={(value) => onSave({ interactionSounds: value })} label={t("Interaction sounds")} />} />
-
-        <SettingRow title={t("Restore clipboard")} detail={t("Restore previous clipboard contents after successful paste.")}
-          control={<Toggle label={t("Restore clipboard")} checked={settings.clipboardRestore} onChange={(value) => onSave({ clipboardRestore: value })} />} />
-        <SettingRow title={t("Smart Dictate/Edit")}
-          detail={t("The Dictation shortcut edits selected text and dictates when nothing is selected.")}
-          detailMode="inline"
-          help={t("Off by default. The choice is made from the selection when you press the shortcut, without AI. If the selection cannot be checked (for example in a password field or an app that cannot be read), the result is only copied to the clipboard and never replaces text. Editing uses the configured AI provider. Other mode shortcuts stay unchanged, and automatic voice mode takes precedence.")}
-          control={<Toggle label={t("Smart Dictate/Edit")} checked={settings.smartDictateEdit} disabled={recording || settings.automaticVoiceMode} onChange={(value) => onSave({ smartDictateEdit: value })} />} />
-        <SettingRow title={t("Automatic voice mode")}
-          detail={t("Voice mode detection runs locally. Model files download on first load and stay cached. Editing, translation and answers still use the configured AI provider.")}
-          detailMode="inline"
-          help={t("The Dictation shortcut chooses Dictate, Translate, Edit or Ask from your speech. Select text before asking to edit or translate it. Insertion waits until the decision is complete. Other mode shortcuts stay fixed.")}
-          control={<Toggle label={t("Automatic voice mode")} checked={settings.automaticVoiceMode} disabled={recording || (!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice))} onChange={(value) => onSave({ automaticVoiceMode: value })} />} />
-        {!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice) && <p className="settings-note">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
-        {settings.automaticVoiceMode && <>
-          <p className="settings-note">{t("Enable automatic voice mode, then use Load model on the Models page to prepare the local decision model. Recording never downloads or loads decision weights. Install the decision extra for a source checkout. Unavailable or uncertain decisions keep selected text unchanged.")}</p>
-          <SettingRow title={t("Decision model")} control={<select aria-label={t("Decision model")} disabled={recording} value={settings.decisionModel} onChange={(event) => onSave({ decisionModel: event.target.value })}>
-            <option value="Cloudflare/clef-flash">Clef-Flash 9B</option><option value="Cloudflare/clef">Clef</option>
-          </select>} />
-          <SettingRow title={t("Decision model quantization")} help={t("All options require CUDA. 4-bit uses less GPU memory; 8-bit and BF16 need more. Load the decision model again after changing it or restarting the app.")} control={<select aria-label={t("Decision model quantization")} disabled={recording} value={settings.decisionQuantization} onChange={(event) => onSave({ decisionQuantization: event.target.value })}>
-            <option value="4bit">4-bit</option><option value="8bit">8-bit</option><option value="bf16">BF16</option>
-          </select>} />
-        </>}
-        <SettingRow title={t("Live text insertion (experimental)")} detail={t("Partial insertion may leave incomplete text in some apps.")}
-          detailMode="inline"
-          help={t("Off by default: Dictate inserts only the final text once. When on, partial text is typed into the target while you speak; some editors and browser fields may keep only the first part.")}
-          control={<Toggle label={t("Live text insertion (experimental)")} checked={settings.liveTargetInsertion} onChange={(value) => onSave({ liveTargetInsertion: value })} />} />
-        {settings.asrBackend !== "openai-compatible" && <SettingRow title={t("Incremental final transcription (experimental)")}
-          detail={t("Transcribes finished parts while you record, so long recordings finish sooner. Results may differ slightly.")}
-          detailMode="inline"
-          help={t("Off by default. Local speech models only; a cloud speech backend always transcribes the whole recording. While you record, parts that end in a pause of about a second are transcribed with the normal final settings; after stopping, only the rest is transcribed and the parts are joined in order. Each part is transcribed on its own, so the text can differ slightly from transcribing the whole recording at once. If the settings, dictionary or model change during the recording, or a part fails, the whole recording is transcribed as before. Uses the speech model more while recording.")}
-          control={<Toggle label={t("Incremental final transcription (experimental)")} checked={settings.incrementalFinalAsr} onChange={(value) => onSave({ incrementalFinalAsr: value })} />} />}
-        <SettingRow title={t("Noise suppression")}
-          control={<StepSlider label={t("Noise suppression")} value={settings.noiseSuppression}
-            options={[{ value: "off", label: t("Off") }, { value: "low", label: t("Low") }, { value: "medium", label: t("Medium") }, { value: "high", label: t("High") }] as const}
-            onCommit={noiseSuppression => onSave({ noiseSuppression })} />} />
-        <SettingRow title={t("Automatic gain")} detail={t("Targets a clear speech level after recording. Manual gain below is applied in addition.")}
-          control={<Toggle label={t("Automatic gain")} checked={settings.automaticGain} onChange={(value) => onSave({ automaticGain: value })} />} />
-        <SettingRow title={t("Input gain")}
-          control={<GainSlider label={t("Input gain")} value={settings.inputGainPercent} onCommit={(value) => onSave({ inputGainPercent: value })} />} />
-        <SettingRow title={t("Quiet / whisper mode")}
-          detail={t("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")}
-          detailMode="inline"
-          help={t("Off by default. When on, the input gain, noise suppression and speech detection on this PC are tuned so quiet voices and whispered speech are recognized more reliably. Audio enhancement runs locally; if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual. When off, Normal mode works exactly as before. In noisy places, background breath, rustling and other faint sounds are picked up more easily, so turn it off when you speak at a normal volume.")}
-          control={<Toggle label={t("Quiet / whisper mode")} checked={settings.quietMode ?? false} disabled={recording} onChange={(value) => onSave({ quietMode: value })} />} />
-      </section>
-      <section className="panel" hidden={section !== "all" && section !== "shortcuts"}>
-        {section === "all" && <h2>{t("Voice mode shortcuts")}</h2>}
-        {shortcutModes.map(({ mode, label }) => (
-          <SettingRow key={mode} title={t(label)}
-            detail={mode === "edit" ? t("Uses provider even with correction off: selected text and instruction. ASR may send audio.")
-              : mode === "ask" ? t("Uses provider even with correction off: instruction and any used selection. ASR may send audio.") : undefined}
+        <SettingsGroup title={t("Audio and microphone")}>
+          <SettingRow title={t("Speech language")} detail={t("Only the base language is used. VibeVoice ignores this setting.")}
+            detailMode={settings.asrBackend === "vibevoice" ? "inline" : "hint"}
+            control={<select value={settings.speechLocale ?? "auto"} onChange={(event) => onSave({ speechLocale: event.target.value === "auto" ? null : event.target.value as Settings["speechLocale"] })}>
+              <option value="auto">{t("Automatic detection")}</option>
+              {speechLocaleRegistry.map(({ tag, label }) => <option key={tag} value={tag}>{t(label)}</option>)}
+            </select>} />
+          <SettingRow title={t("Microphone")}
+            control={<div className="inline-control"><select value={settings.microphoneId ?? ""} onChange={(event) => {
+              if (testRunningRef.current) void stopTest();
+              onSave({ microphoneId: event.target.value || null });
+            }}>
+              <option value="">{t("System default")}</option>
+              {settings.microphoneId && !devices.some((device) => device.id === settings.microphoneId) && <option value={settings.microphoneId}>{t("Unavailable device")}</option>}
+              {devices.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? ` (${t("Default")})` : ""}</option>)}
+            </select>{onRefreshDevices && <IconButton icon="refresh" label={t("Refresh microphones")} onClick={onRefreshDevices} />}</div>} />
+          <SettingRow title={t("Microphone level test")}
+            control={<div className="microphone-test-control">
+              <button type="button" className={testRunning ? "secondary" : "primary"} disabled={recording || testStopping} onClick={() => void (testRunning ? stopTest() : startTest())}>
+                {testRunning ? t("Stop test") : t("Start test")}
+              </button>
+              <div className="microphone-level-track" role="meter" aria-label={t("Microphone input level")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={testRunning ? levelPercent : 0}>
+                <span style={{ width: `${testRunning ? levelPercent : 0}%` }} />
+              </div>
+            </div>} />
+          {testError && <p className="settings-error" role="alert">{translateAppMessage(language, testError)}</p>}
+          <SettingRow title={t("Noise suppression")}
+            control={<StepSlider label={t("Noise suppression")} value={settings.noiseSuppression}
+              options={[{ value: "off", label: t("Off") }, { value: "low", label: t("Low") }, { value: "medium", label: t("Medium") }, { value: "high", label: t("High") }] as const}
+              onCommit={noiseSuppression => onSave({ noiseSuppression })} />} />
+          <SettingRow title={t("Quiet / whisper mode")}
+            detail={t("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")}
             detailMode="inline"
-            help={[mode === "edit"
-            ? t("Speak to edit sends selected source text and the transcribed spoken instruction to the provider shown under AI text correction, even when correction is off. The selected ASR backend may send audio.")
-            : mode === "ask"
-              ? t("Ask sends only the transcribed spoken instruction to the selected provider for planning. Answer generation using a selection also sends the selected source text with the instruction, even when Dictation AI correction is off. The selected ASR backend may send audio.")
-              : undefined,
-              t("Hold to talk waits about 200 ms before recording and stops on key release. Turn it off to toggle recording with two presses."),
-              t("Add one to four keyboard shortcuts for each voice mode. A shortcut must be unique across all actions.")].filter(Boolean).join("\n\n")}
+            help={t("Audio tuning runs locally; if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual. Normal mode works exactly as before; in noisy rooms, breath, rustling and other faint sounds are picked up more easily.")}
+            control={<Toggle label={t("Quiet / whisper mode")} checked={settings.quietMode ?? false} disabled={recording} onChange={(value) => onSave({ quietMode: value })} />} />
+        </SettingsGroup>
+
+        <SettingsGroup title={t("Behavior")}>
+          <ExecutionSettings section="behavior" settings={settings} onSave={onSave} recording={recording} />
+          <SettingRow title={t("Interaction sounds")}
+            control={<Toggle checked={settings.interactionSounds} onChange={(value) => onSave({ interactionSounds: value })} label={t("Interaction sounds")} />} />
+          <SettingRow title={t("Restore clipboard")}
+            control={<Toggle label={t("Restore clipboard")} checked={settings.clipboardRestore} onChange={(value) => onSave({ clipboardRestore: value })} />} />
+        </SettingsGroup>
+
+        <CollapsibleSection
+          title={t("Advanced")}
+          badge={inputAdvancedActiveCount > 0 ? String(inputAdvancedActiveCount) : undefined}
+        >
+          <SettingRow title={t("Automatic gain")} detail={t("Targets a clear speech level after recording. Manual gain below is applied in addition.")}
+            control={<Toggle label={t("Automatic gain")} checked={settings.automaticGain} onChange={(value) => onSave({ automaticGain: value })} />} />
+          <SettingRow title={t("Input gain")}
+            control={<GainSlider label={t("Input gain")} value={settings.inputGainPercent} onCommit={(value) => onSave({ inputGainPercent: value })} />} />
+          <SettingRow title={t("Smart Dictate/Edit")}
+            detail={t("The Dictation shortcut edits selected text and dictates when nothing is selected.")}
+            detailMode="inline"
+            help={t("Checks your selection without AI when pressed; if unreadable (such as a password field), the result is copied instead of replacing text. Editing uses your AI provider, and automatic voice mode takes precedence.")}
+            control={<Toggle label={t("Smart Dictate/Edit")} checked={settings.smartDictateEdit} disabled={recording || settings.automaticVoiceMode} onChange={(value) => onSave({ smartDictateEdit: value })} />} />
+          <SettingRow title={t("Automatic voice mode")}
+            detail={t("Voice mode detection runs locally. Model files download on first load and stay cached. Editing, translation and answers still use the configured AI provider.")}
+            detailMode="inline"
+            help={t("The Dictation shortcut picks Dictate, Translate, Edit, or Ask from your speech (select text first to edit or translate). Other mode shortcuts stay fixed.")}
+            control={<Toggle label={t("Automatic voice mode")} checked={settings.automaticVoiceMode} disabled={recording || (!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice))} onChange={(value) => onSave({ automaticVoiceMode: value })} />} />
+          {!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice) && <p className="settings-note">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
+          {settings.automaticVoiceMode && <>
+            <p className="settings-note">{t("Load the decision model on the Models page before recording. If a decision is unavailable or uncertain, selected text stays unchanged.")}</p>
+            <SettingRow title={t("Decision model")} control={<select aria-label={t("Decision model")} disabled={recording} value={settings.decisionModel} onChange={(event) => onSave({ decisionModel: event.target.value })}>
+              <option value="Cloudflare/clef-flash">Clef-Flash 9B</option><option value="Cloudflare/clef">Clef</option>
+            </select>} />
+            <SettingRow title={t("Decision model quantization")} help={t("All options require CUDA. 4-bit uses less GPU memory; 8-bit and BF16 need more. Load the decision model again after changing it or restarting the app.")} control={<select aria-label={t("Decision model quantization")} disabled={recording} value={settings.decisionQuantization} onChange={(event) => onSave({ decisionQuantization: event.target.value })}>
+              <option value="4bit">4-bit</option><option value="8bit">8-bit</option><option value="bf16">BF16</option>
+            </select>} />
+          </>}
+          <SettingRow title={t("Live text insertion (experimental)")} detail={t("Partial insertion may leave incomplete text in some apps.")}
+            detailMode="inline"
+            help={t("Types partial text while you speak; some editors and browser fields may keep only the first part.")}
+            control={<Toggle label={t("Live text insertion (experimental)")} checked={settings.liveTargetInsertion} onChange={(value) => onSave({ liveTargetInsertion: value })} />} />
+          {settings.asrBackend !== "openai-compatible" && <SettingRow title={t("Incremental final transcription (experimental)")}
+            detail={t("Transcribes paused sections while recording to finish sooner; wording may differ slightly.")}
+            detailMode="inline"
+            help={t("Local models only. Sections ending in a brief pause are transcribed while you record and joined at stop; wording may differ slightly and model load increases. Falls back to full recognition if settings change or a part fails.")}
+            control={<Toggle label={t("Incremental final transcription (experimental)")} checked={settings.incrementalFinalAsr} onChange={(value) => onSave({ incrementalFinalAsr: value })} />} />}
+          <ExecutionSettings section="advanced" settings={settings} onSave={onSave} recording={recording} />
+        </CollapsibleSection>
+      </section>
+      <section className="panel settings-stack" hidden={section !== "all" && section !== "shortcuts"}>
+        {section === "all" && <h2>{t("Voice mode shortcuts")}</h2>}
+        <SettingsGroup title={t("Voice modes")}>
+          {shortcutModes.map(({ mode, label }) => (
+            <SettingRow key={mode} title={t(label)}
+              detail={mode === "edit" ? t("Uses provider even with correction off: selected text and instruction. ASR may send audio.")
+                : mode === "ask" ? t("Uses provider even with correction off: instruction and any used selection. ASR may send audio.") : undefined}
+              detailMode="inline"
+              help={[mode === "edit"
+              ? t("Sends selected text and your spoken instruction to your AI provider even with correction off; cloud speech backends may also send audio.")
+              : mode === "ask"
+                ? t("Sends your spoken instruction (and any selection used for the answer) to your AI provider even with correction off; cloud speech backends may also send audio.")
+                : undefined,
+                t("Hold to record (200 ms delay) and release to stop; turn off to press once to start and again to stop."),
+                t("Add one to four keyboard shortcuts for each voice mode. A shortcut must be unique across all actions.")].filter(Boolean).join("\n\n")}
+              control={<div className="shortcut-list">
+                <div className="shortcut-toolbar">
+                  <label className="hold-control"><span>{t("Hold to talk")}</span><Toggle checked={settings.holdToTalk[mode]} label={`${t(label)}: ${t("Hold to talk")}`} onChange={(enabled) => onSave({ holdToTalk: { ...settings.holdToTalk, [mode]: enabled } })} /></label>
+                  <IconButton icon="add" label={t("Add shortcut")} disabled={shortcuts[mode].length >= 4} onClick={() => addShortcut(mode)} />
+                </div>
+                {shortcuts[mode].map((chord, index) => <div className="shortcut-item" key={`${mode}-${index}`}>
+                  <ShortcutField label={`${t(label)} ${index + 1}`} value={chord} onChange={(value) => setShortcut(mode, index, value)} conflict={[...Object.entries(shortcuts).flatMap(([other, values]) => values.filter((_, otherIndex) => other !== mode || otherIndex !== index)), translationHotkey].some((other) => normalizeShortcutText(other) !== null && normalizeShortcutText(other) === normalizeShortcutText(chord))} />
+                  <IconButton icon="trash" label={`${t("Remove shortcut")} ${chord || index + 1}`} disabled={shortcuts[mode].length <= 1} onClick={() => removeShortcut(mode, index)} />
+                  {isCancelKeyChord(chord) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
+                </div>)}
+              </div>} />
+          ))}
+        </SettingsGroup>
+        <SettingsGroup title={t("Additional shortcuts")}>
+          <SettingRow title={t("Selected-text translation hotkey")}
+            control={<div className="shortcut-item">
+              <ShortcutField value={translationHotkey} label={t("Selected-text translation hotkey")} onChange={(value) => { setTranslationHotkey(value); setShortcutError(null); }} onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter") { event.preventDefault(); commitShortcuts(); event.currentTarget.blur(); }
+                if (event.key === "Escape") { setTranslationHotkey(settings.translationHotkey); setShortcutError(null); event.currentTarget.blur(); }
+              }} />
+              {isCancelKeyChord(translationHotkey) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
+            </div>} />
+          <SettingRow title={t("Paste last result")}
+            detail={t("Inserts the latest result into the focused field again. Off until you add a shortcut.")}
+            detailMode="inline"
+            help={t("Re-pastes the last Dictation, Translate, or Edit text (not Ask) into the focused field without recording or calling AI. Kept in memory only until exit or History deletion; remove all shortcuts to disable.")}
             control={<div className="shortcut-list">
               <div className="shortcut-toolbar">
-                <label className="hold-control"><span>{t("Hold to talk")}</span><Toggle checked={settings.holdToTalk[mode]} label={`${t(label)}: ${t("Hold to talk")}`} onChange={(enabled) => onSave({ holdToTalk: { ...settings.holdToTalk, [mode]: enabled } })} /></label>
-                <IconButton icon="add" label={t("Add shortcut")} disabled={shortcuts[mode].length >= 4} onClick={() => addShortcut(mode)} />
+                {pasteLast.length === 0 && <span className="settings-note">{t("No shortcut")}</span>}
+                <IconButton icon="add" label={t("Add shortcut")} context={t("Paste last result")} disabled={pasteLast.length >= 4} onClick={() => addShortcut("pasteLast")} />
               </div>
-              {shortcuts[mode].map((chord, index) => <div className="shortcut-item" key={`${mode}-${index}`}>
-                <ShortcutField label={`${t(label)} ${index + 1}`} value={chord} onChange={(value) => setShortcut(mode, index, value)} conflict={[...Object.entries(shortcuts).flatMap(([other, values]) => values.filter((_, otherIndex) => other !== mode || otherIndex !== index)), translationHotkey].some((other) => normalizeShortcutText(other) !== null && normalizeShortcutText(other) === normalizeShortcutText(chord))} />
-                <IconButton icon="trash" label={`${t("Remove shortcut")} ${chord || index + 1}`} disabled={shortcuts[mode].length <= 1} onClick={() => removeShortcut(mode, index)} />
+              {pasteLast.map((chord, index) => <div className="shortcut-item" key={`pasteLast-${index}`}>
+                <ShortcutField label={`${t("Paste last result")} ${index + 1}`} value={chord} onChange={(value) => setShortcut("pasteLast", index, value)} conflict={[...Object.entries(shortcuts).flatMap(([other, values]) => values.filter((_, otherIndex) => other !== "pasteLast" || otherIndex !== index)), translationHotkey].some((other) => normalizeShortcutText(other) !== null && normalizeShortcutText(other) === normalizeShortcutText(chord))} />
+                <IconButton icon="trash" label={`${t("Remove shortcut")} ${chord || index + 1}`} onClick={() => removeShortcut("pasteLast", index)} />
                 {isCancelKeyChord(chord) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
               </div>)}
             </div>} />
-        ))}
-        <SettingRow title={t("Paste last result")}
-          detail={t("Inserts the latest result into the focused field again. Off until you add a shortcut.")}
-          detailMode="inline"
-          help={t("Pastes the text that the most recent Dictation, Voice Translate, Speak to edit or selected-text translation inserted, or tried to insert, into the field focused now. Ask results are not included. It records no audio, sends nothing to an AI provider and does not change History; only a usage count without any text is kept. The text is kept only in memory until the app closes or History is deleted. It works only while no other operation is running. Add up to four shortcuts; remove them all to turn it off.")}
-          control={<div className="shortcut-list">
-            <div className="shortcut-toolbar">
-              {pasteLast.length === 0 && <span className="settings-note">{t("No shortcut")}</span>}
-              <IconButton icon="add" label={t("Add shortcut")} context={t("Paste last result")} disabled={pasteLast.length >= 4} onClick={() => addShortcut("pasteLast")} />
-            </div>
-            {pasteLast.map((chord, index) => <div className="shortcut-item" key={`pasteLast-${index}`}>
-              <ShortcutField label={`${t("Paste last result")} ${index + 1}`} value={chord} onChange={(value) => setShortcut("pasteLast", index, value)} conflict={[...Object.entries(shortcuts).flatMap(([other, values]) => values.filter((_, otherIndex) => other !== "pasteLast" || otherIndex !== index)), translationHotkey].some((other) => normalizeShortcutText(other) !== null && normalizeShortcutText(other) === normalizeShortcutText(chord))} />
-              <IconButton icon="trash" label={`${t("Remove shortcut")} ${chord || index + 1}`} onClick={() => removeShortcut("pasteLast", index)} />
-              {isCancelKeyChord(chord) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
-            </div>)}
-          </div>} />
+        </SettingsGroup>
         {shortcutError && <p className="settings-error" role="alert">{shortcutError}</p>}
         {inactiveStartupShortcuts.length > 0 && <p className="settings-error" role="alert">{t("Some saved shortcuts could not be activated at startup. Change them in Settings and restart to verify.")} {t("Inactive shortcuts:")} {inactiveStartupShortcuts.map((entry) => {
           const action = shortcutActionLabels.find((label) => entry.startsWith(`${label} (`));
           return action ? `${t(action)}${entry.slice(action.length)}` : entry;
         }).join(", ")}</p>}
-        <SettingRow title={t("Selected-text translation hotkey")} detail={t("Translates selected text; the default is Ctrl+Shift+T.")}
-          control={<div className="shortcut-item">
-            <ShortcutField value={translationHotkey} label={t("Selected-text translation hotkey")} onChange={(value) => { setTranslationHotkey(value); setShortcutError(null); }} onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === "Enter") { event.preventDefault(); commitShortcuts(); event.currentTarget.blur(); }
-              if (event.key === "Escape") { setTranslationHotkey(settings.translationHotkey); setShortcutError(null); event.currentTarget.blur(); }
-            }} />
-            {isCancelKeyChord(translationHotkey) && <p className="settings-warning" role="note">{t(ESC_ROUTE_WARNING)}</p>}
-          </div>} />
         {(JSON.stringify(shortcuts) !== JSON.stringify(settings.shortcuts) || translationHotkey !== settings.translationHotkey) && <p role="status">{t("Unsaved shortcut changes")}</p>}
-        <IconButton icon="save" label={t("Save shortcuts")} className="primary shortcut-save" onClick={commitShortcuts} />
+        <ActionButton icon="save" label={t("Save shortcuts")} className="primary shortcut-save" onClick={commitShortcuts} />
       </section>
-      <section className="panel" hidden={section !== "all" && section !== "writing"}>
+      <section className="panel settings-stack" hidden={section !== "all" && section !== "writing"}>
         {section === "all" && <h2>{t("Writing and translation")}</h2>}
-        <SettingRow title={t("Translation languages")} detail={`${t("Provider:")} ${settings.correctionProvider === "openai" ? "OpenAI" : settings.correctionProvider === "gemini" ? "Google Gemini" : t("Local (OpenAI-compatible)")}`}
-          detailMode="inline"
-          help={[t("Choose two languages to switch between. The input language is detected automatically; swapping changes the translation target."), t("Translation uses this provider even with correction off.")].join("\n\n")}
-          control={<div className="translation-pair">
-            <select aria-label={t("Translation source language")} value={sourceLanguage} onChange={event => saveTranslationPair(event.target.value, targetLanguage)}>
-              {translationLanguages.filter(([code]) => code !== targetLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
-            </select>
-            <span className="translation-direction" aria-hidden="true">→</span>
-            <select aria-label={t("Current translation target")} value={targetLanguage} onChange={event => saveTranslationPair(sourceLanguage, event.target.value)}>
-              {translationLanguages.filter(([code]) => code !== sourceLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
-            </select>
-            <IconButton icon="swap" label={t("Swap languages")} onClick={() => saveTranslationPair(targetLanguage, sourceLanguage)} />
-          </div>} />
-        <SettingRow title={t("Translation instruction")} detail={t("Optional guidance appended to the fixed translation-only contract.")}
-          control={<input value={translationInstruction} maxLength={500} onChange={(event) => setTranslationInstruction(event.target.value)} onBlur={() => {
-            if (suppressTranslationInstructionBlurRef.current) { suppressTranslationInstructionBlurRef.current = false; return; }
-            if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction });
-          }} onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === "Enter") { event.preventDefault(); if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction }); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
-            if (event.key === "Escape") { setTranslationInstruction(settings.translationInstruction); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
-          }} />} />
+        <SettingsGroup title={t("Translation")}>
+          <SettingRow title={t("Translation languages")} detail={`${t("Provider:")} ${settings.correctionProvider === "openai" ? "OpenAI" : settings.correctionProvider === "gemini" ? "Google Gemini" : t("Local (OpenAI-compatible)")}`}
+            detailMode="inline"
+            help={[t("Choose two languages to switch between. The input language is detected automatically; swapping changes the translation target."), t("Translation uses this provider even with correction off.")].join("\n\n")}
+            control={<div className="translation-pair">
+              <select aria-label={t("Translation source language")} value={sourceLanguage} onChange={event => saveTranslationPair(event.target.value, targetLanguage)}>
+                {translationLanguages.filter(([code]) => code !== targetLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
+              </select>
+              <span className="translation-direction" aria-hidden="true">→</span>
+              <select aria-label={t("Current translation target")} value={targetLanguage} onChange={event => saveTranslationPair(sourceLanguage, event.target.value)}>
+                {translationLanguages.filter(([code]) => code !== sourceLanguage).map(([code, label]) => <option key={code} value={code}>{t(label)}</option>)}
+              </select>
+              <IconButton icon="swap" label={t("Swap languages")} onClick={() => saveTranslationPair(targetLanguage, sourceLanguage)} />
+            </div>} />
+          <SettingRow title={t("Translation instruction")} detail={t("Optional guidance appended to the fixed translation-only contract.")}
+            control={<input value={translationInstruction} maxLength={500} onChange={(event) => setTranslationInstruction(event.target.value)} onBlur={() => {
+              if (suppressTranslationInstructionBlurRef.current) { suppressTranslationInstructionBlurRef.current = false; return; }
+              if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction });
+            }} onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter") { event.preventDefault(); if (translationInstruction !== settings.translationInstruction) onSave({ translationInstruction }); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
+              if (event.key === "Escape") { setTranslationInstruction(settings.translationInstruction); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
+            }} />} />
+        </SettingsGroup>
+        <AiCorrectionSettings settings={settings} onSave={onSave} recording={recording} />
+        <CollapsibleSection title={t("Style and personalization")} badge={styleBadge}>
+          <PersonalizationProfiles settings={settings} profiles={profiles} profileDraftIsInvalid={profileDraftIsInvalid} onToggle={value => onSave({ personalizationEnabled: value })} onSaveGlobal={saveGlobalProfile} onSaveProfiles={saveProfiles} onEditProfiles={setProfiles} onCommitProfiles={commitProfiles} />
+          <LearnedStyleList settings={settings} />
+        </CollapsibleSection>
       </section>
-      <div hidden={section !== "all" && section !== "writing"} className="settings-stack">
-      <PersonalizationProfiles settings={settings} profiles={profiles} profileDraftIsInvalid={profileDraftIsInvalid} onToggle={value => onSave({ personalizationEnabled: value })} onSaveGlobal={saveGlobalProfile} onSaveProfiles={saveProfiles} onEditProfiles={setProfiles} onCommitProfiles={commitProfiles} />
-      <AiCorrectionSettings settings={settings} onSave={onSave} />
-      </div>
       <section className="panel" hidden={section !== "all" && section !== "general"}>
-        {section === "all" && <h2>{t("General")}</h2>}
-        <SettingRow title={t("Language")}
-          control={<select value={settings.uiLanguage} onChange={(event) => onSave({ uiLanguage: event.target.value as Settings["uiLanguage"] })}>
-            {uiLocaleRegistry.map(({ tag, label }) => <option key={tag} value={tag}>{t(label)}</option>)}
-          </select>} />
-        <SettingRow title={t("Appearance")}
-          control={<select className="appearance-select" value={settings.theme} onChange={(event) => onSave({ theme: event.target.value as Settings["theme"] })}>
-            <option value="system">{t("System")}</option><option value="light">{t("Light")}</option><option value="dark">{t("Dark")}</option>
-          </select>} />
-        <SettingRow title={t("Start with Windows")}
-          control={<Toggle label={t("Start with Windows")} checked={settings.autoStart} onChange={(value) => onSave({ autoStart: value })} />} />
+        <SettingsGroup title={t("General")}>
+          <SettingRow title={t("Language")}
+            control={<select value={settings.uiLanguage} onChange={(event) => onSave({ uiLanguage: event.target.value as Settings["uiLanguage"] })}>
+              {uiLocaleRegistry.map(({ tag, label }) => <option key={tag} value={tag}>{t(label)}</option>)}
+            </select>} />
+          <SettingRow title={t("Appearance")}
+            control={<select className="appearance-select" value={settings.theme} onChange={(event) => onSave({ theme: event.target.value as Settings["theme"] })}>
+              <option value="system">{t("System")}</option><option value="light">{t("Light")}</option><option value="dark">{t("Dark")}</option>
+            </select>} />
+          <SettingRow title={t("Start with Windows")}
+            control={<Toggle label={t("Start with Windows")} checked={settings.autoStart} onChange={(value) => onSave({ autoStart: value })} />} />
+        </SettingsGroup>
       </section>
 
     </div>
@@ -597,7 +623,7 @@ function PersonalizationProfiles({
             <IconButton icon="trash" className="profile-remove" label={t("Remove")} context={item.scope || String(index + 1)} onClick={() => onSaveProfiles(profiles.filter((_, i) => i !== index))} />
           </div>
         ))}
-        <IconButton icon="add" label={t("Add scoped profile")} className="primary" onClick={() => onSaveProfiles([...profiles, { scope: "", profile: { formality: "formal", detail: "concise", guidance: "" } }])} />
+        <ActionButton icon="add" label={t("Add scoped profile")} className="primary" onClick={() => onSaveProfiles([...profiles, { scope: "", profile: { formality: "formal", detail: "concise", guidance: "" } }])} />
       </div>
       </div>
     </section>

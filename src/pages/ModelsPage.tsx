@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { HelpHint, IconButton, ModelProgressBar, SettingRow } from "../components/ui";
+import { CollapsibleSection, HelpHint, IconButton, ModelProgressBar, SettingRow, SettingsGroup } from "../components/ui";
 import type {
   AsrBackend,
   CustomModel,
@@ -202,10 +202,8 @@ export function ModelsPage({
 
   return (
     <section className="grid">
-      <article className="panel span-2">
-        <div className="setting-title section-title"><h2>{t("ASR model")}</h2>{backend !== "openai-compatible" && <HelpHint label={t("ASR model")}>{t("First load may download a model.")}</HelpHint>}</div>
-
-        <div className="steps model-settings">
+      <div className="span-2 settings-stack">
+        <SettingsGroup title={t("Speech recognition model")}>
           <SettingRow
             title={t("ASR backend")}
             detail={localizedBackendDetails[backend]}
@@ -256,43 +254,7 @@ export function ModelsPage({
               </select>
             }
           />
-          {(backend === "faster-whisper" || backend === "sherpa-onnx" || backend === "transformers-asr") && <SettingRow title={t("Speech device")} help={t(backend === "transformers-asr"
-            ? "Auto and CUDA require a CUDA GPU and never fall back silently. CPU works but is much slower. The environment option preserves ASR_DEVICE."
-            : "Auto retries caught CUDA failures on CPU. Explicit CUDA reports an error instead. The environment option preserves ASR_DEVICE.")}
-            control={<select aria-label={t("Speech device")} value={device ?? ""} onChange={(event) => setDevice((event.target.value || null) as Settings["asrDevice"])}>
-              <option value="">{t("Environment (auto by default)")}</option>
-              <option value="auto">{t("Auto (CUDA with CPU fallback)")}</option>
-              <option value="cpu">{t("CPU only")}</option>
-              <option value="cuda">{t("CUDA only")}</option>
-            </select>} />}
-          {backend === "openai-compatible" ? (
-            <>
-              <SettingRow
-                title={t("API base URL")}
-                detail={t("Use https://api.openai.com/v1 for OpenAI, or a local server such as http://127.0.0.1:8000/v1.")}
-                control={
-                  <input
-                    value={apiBaseUrl}
-                    onChange={(event) => setApiBaseUrl(event.target.value)}
-                    placeholder="https://api.openai.com/v1"
-                    maxLength={2048}
-                  />
-                }
-              />
-              <SettingRow
-                title={t("API key environment variable")}
-                detail={t("The secret itself is not saved. OpenAI uses OPENAI_API_KEY; an unauthenticated local server needs no value set.")}
-                control={
-                  <input
-                    value={apiKeyEnvVar}
-                    onChange={(event) => setApiKeyEnvVar(event.target.value)}
-                    placeholder="OPENAI_API_KEY"
-                    maxLength={128}
-                  />
-                }
-              />
-            </>
-          ) : pinned ? (
+          {backend !== "openai-compatible" && (pinned ? (
             <SettingRow title={t(backend === "speech-cpp" ? "Japanese model" : "Model")} detail={modelChoiceDetail ? t(modelChoiceDetail) : undefined}
               detailMode={backend === "speech-cpp" ? "inline" : "hint"}
               control={<select aria-label={t(backend === "speech-cpp" ? "Japanese model" : "Model")} value={pinnedId ?? ""} onChange={(event) => setAdditionalModelId(event.target.value)}>
@@ -315,42 +277,82 @@ export function ModelsPage({
                 </select>
               }
             />
+          ))}
+          {backend === "openai-compatible" && (
+            <SettingRow
+              title={t("API base URL")}
+              detail={t("Use https://api.openai.com/v1 for OpenAI, or a local server such as http://127.0.0.1:8000/v1.")}
+              control={
+                <input
+                  value={apiBaseUrl}
+                  onChange={(event) => setApiBaseUrl(event.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                  maxLength={2048}
+                />
+              }
+            />
           )}
-        </div>
-        <div className="model-load-actions"><button
-          className="primary"
-          onClick={() => onConfigureModel(configuration)}
-          disabled={modelLoading || japaneseOnlyBlocked || decisionConflict || (backend === "speech-cpp" && gpu?.speechCppSupported !== true)}
-        >
-          {modelLoading ? t("Loading...") : model?.state === "error" && !configurationChanged ? t("Retry") : t("Load Model")}
-        </button>
-        {model && <div role={model.state === "error" ? "alert" : "status"}>
-          <strong>{t(model.state === "ready" ? "Ready" : model.state === "loading" ? "Model loading" : model.state === "error" ? "Model error" : "Model not loaded")}</strong>
-          {model.modelId && (model.state === "ready" || model.state === "loading" || model.state === "error") && <p className="compact-note">{t(
-            model.state === "ready" ? "Current model" : model.state === "loading" ? "Model being loaded" : "Model that failed to load"
-          )}: {model.modelId}</p>}
-          {model.state === "error" || model.state === "loading" ? <p>{translateAppMessage(language, model.detail)}</p>
-            : <HelpHint label={t("ASR model")}>{[translateAppMessage(language, model.detail), t("If recording starts before loading, Local Voice automatically prepares the selected backend.")].filter(Boolean).join("\n\n")}</HelpHint>}
-          {model.state === "error" && onOpenLogs && <button className="secondary" onClick={onOpenLogs}>{t("Open diagnostic logs")}</button>}
-        </div>}
-        </div>
-        {configurationChanged && <p className="compact-note">{t("Load the model to apply your selection.")}</p>}
-        {decisionConflict && <p className="settings-error" role="alert">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
-        {progress && <ModelProgressBar progress={progress} />}
-        <ModelDetails backend={backend} modelId={selectedModelId} model={configurationChanged ? null : model} />
-      </article>
+          <div className="model-actions">
+            <div className="model-load-actions"><button
+              className="primary"
+              onClick={() => onConfigureModel(configuration)}
+              disabled={modelLoading || japaneseOnlyBlocked || decisionConflict || (backend === "speech-cpp" && gpu?.speechCppSupported !== true)}
+            >
+              {modelLoading ? t("Loading...") : model?.state === "error" && !configurationChanged ? t("Retry") : t("Load Model")}
+            </button>
+            {model && <div role={model.state === "error" ? "alert" : "status"}>
+              <strong>{t(model.state === "ready" ? "Ready" : model.state === "loading" ? "Model loading" : model.state === "error" ? "Model error" : "Model not loaded")}</strong>
+              {model.modelId && (model.state === "ready" || model.state === "loading" || model.state === "error") && <p className="compact-note">{t(
+                model.state === "ready" ? "Current model" : model.state === "loading" ? "Model being loaded" : "Model that failed to load"
+              )}: {model.modelId}</p>}
+              {model.state === "error" || model.state === "loading" ? <p>{translateAppMessage(language, model.detail)}</p>
+                : <HelpHint label={t("ASR model")}>{[translateAppMessage(language, model.detail), t("If recording starts before loading, Local Voice automatically prepares the selected backend.")].filter(Boolean).join("\n\n")}</HelpHint>}
+              {model.state === "error" && onOpenLogs && <button className="secondary" onClick={onOpenLogs}>{t("Open diagnostic logs")}</button>}
+            </div>}
+            </div>
+            {configurationChanged && <p className="compact-note">{t("Load the model to apply your selection.")}</p>}
+            {decisionConflict && <p className="settings-error" role="alert">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
+            {progress && <ModelProgressBar progress={progress} />}
+          </div>
+        </SettingsGroup>
 
-      <details className="panel span-2 utility-disclosure"><summary>{t("GPU")}</summary>
-        <h2>{gpu?.adapterName ?? t("Not checked")}</h2>
-        {gpu && <p>{translateAppMessage(language, gpu.recommendation)}</p>}
-        {gpu?.memoryTotalMb && <strong>{gpu.memoryTotalMb} MB VRAM</strong>}
-        <br />
-        <button className="secondary" onClick={onDiagnoseGpu}>
-          {t("Run diagnostics")}
-        </button>
-      </details>
-
-      <ModelCatalogOverview />
+        <CollapsibleSection title={t("Model details and hardware")}>
+          {(backend === "faster-whisper" || backend === "sherpa-onnx" || backend === "transformers-asr") && <SettingRow title={t("Speech device")} help={t(backend === "transformers-asr"
+            ? "Auto and CUDA require a CUDA GPU and never fall back silently. CPU works but is much slower. The environment option preserves ASR_DEVICE."
+            : "Auto retries caught CUDA failures on CPU. Explicit CUDA reports an error instead. The environment option preserves ASR_DEVICE.")}
+            control={<select aria-label={t("Speech device")} value={device ?? ""} onChange={(event) => setDevice((event.target.value || null) as Settings["asrDevice"])}>
+              <option value="">{t("Environment (auto by default)")}</option>
+              <option value="auto">{t("Auto (CUDA with CPU fallback)")}</option>
+              <option value="cpu">{t("CPU only")}</option>
+              <option value="cuda">{t("CUDA only")}</option>
+            </select>} />}
+          {backend === "openai-compatible" && (
+            <SettingRow
+              title={t("API key environment variable")}
+              detail={t("The secret itself is not saved. OpenAI uses OPENAI_API_KEY; an unauthenticated local server needs no value set.")}
+              control={
+                <input
+                  value={apiKeyEnvVar}
+                  onChange={(event) => setApiKeyEnvVar(event.target.value)}
+                  placeholder="OPENAI_API_KEY"
+                  maxLength={128}
+                />
+              }
+            />
+          )}
+          <ModelDetails backend={backend} modelId={selectedModelId} model={configurationChanged ? null : model} />
+          <details className="panel utility-disclosure"><summary>{t("GPU")}</summary>
+            <h2>{gpu?.adapterName ?? t("Not checked")}</h2>
+            {gpu && <p>{translateAppMessage(language, gpu.recommendation)}</p>}
+            {gpu?.memoryTotalMb && <strong>{gpu.memoryTotalMb} MB VRAM</strong>}
+            <br />
+            <button className="secondary" onClick={onDiagnoseGpu}>
+              {t("Run diagnostics")}
+            </button>
+          </details>
+          <ModelCatalogOverview />
+        </CollapsibleSection>
+      </div>
 
       {modalOpen && (
         <dialog ref={modalRef} className="model-dialog" aria-labelledby="additional-model-title"
