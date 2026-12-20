@@ -854,6 +854,20 @@ details[open] > summary { color: var(--text); }
 .model-load-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .model-load-actions > div { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .model-load-actions p { margin: 4px 0 0; }
+.model-summary { display: grid; gap: 6px; padding: 6px 2px 14px; border-bottom: 1px solid var(--border); }
+.setting-row:has(+ .model-summary) { border-bottom: 0; padding-bottom: 6px; }
+.setting-row:has(+ .setting-jump-row) { border-bottom: 0; padding-bottom: 6px; }
+.model-summary-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.model-tag { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-subtle); color: var(--text-muted); font-size: 11.5px; font-weight: 600; line-height: 1.4; }
+.model-tag.accent { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-strong); }
+.model-tag.warning { border-color: var(--warning-border); background: var(--warning-soft); color: var(--warning); }
+.model-summary-guidance { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
+.model-summary-guidance.warning { color: var(--warning); }
+.setting-jump-row { display: flex; justify-content: flex-end; padding: 6px 2px 12px; border-bottom: 1px solid var(--border); }
+.inline-jump-link { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12.5px; font-weight: 600; }
+.credential-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.credential-usage { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-subtle); color: var(--text-muted); font-size: 11px; font-weight: 600; line-height: 1.4; }
+.credential-usage.active { border-color: var(--success-border); background: var(--success-soft); color: var(--success); }
 .profile-list > .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; margin: 16px 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); }
 .profile-list > .setting-row > :last-child:not(:first-child) { max-width: 100%; }
 .profile-list input, .profile-list select { min-width: 0; width: 100%; }

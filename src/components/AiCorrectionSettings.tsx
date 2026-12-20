@@ -1,4 +1,5 @@
 import { CollapsibleSection, SettingRow, SettingsGroup, Toggle } from "./ui";
+import { Icon } from "./Icon";
 import { CommitField, StepSlider, validateModel, validateEnvironmentName, validateLocalEndpoint } from "./CommitField";
 import { LocalServerSettings } from "./LocalServerSettings";
 import type { Settings } from "../types";
@@ -8,9 +9,10 @@ interface AiCorrectionSettingsProps {
   settings: Settings;
   onSave: (patch: Partial<Settings>) => void;
   recording?: boolean;
+  onOpenApiKeys?: () => void;
 }
 
-export function AiCorrectionSettings({ settings, onSave, recording = false }: AiCorrectionSettingsProps) {
+export function AiCorrectionSettings({ settings, onSave, recording = false, onOpenApiKeys }: AiCorrectionSettingsProps) {
   const { t } = useI18n();
   const status = settings.textCorrectionEnabled ? t("On") : t("Off");
   const advancedActiveCount = Number(settings.correctionMode === "intent_aware") + Number(settings.speculativeCorrection);
@@ -81,6 +83,15 @@ export function AiCorrectionSettings({ settings, onSave, recording = false }: Ai
               <CommitField label={t("Local correction model")} value={settings.localCorrectionModel} onCommit={(value) => onSave({ localCorrectionModel: value })} validate={validateModel} />
             }
           />
+        )}
+        {onOpenApiKeys && (settings.correctionProvider === "openai" || settings.correctionProvider === "gemini") && (
+          <div className="setting-jump-row">
+            <button type="button" className="text-button inline-jump-link" onClick={onOpenApiKeys}>
+              <Icon name="key" size={14} />
+              <span>{t("Manage API key")}</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
         )}
 
         <div className="correction-options-heading">

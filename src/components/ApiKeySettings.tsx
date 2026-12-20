@@ -6,7 +6,7 @@ import { CollapsibleSection, IconButton, SettingsGroup } from "./ui";
 
 const providers = ["openai", "gemini", "speech"] as const;
 
-export function ApiKeySettings({ settings }: { settings: Settings }) {
+export function ApiKeySettings({ settings, highlightedProvider = null }: { settings: Settings; highlightedProvider?: CredentialProvider | null }) {
   const fieldId = useId();
   const { t } = useI18n();
   const [statuses, setStatuses] = useState<CredentialStatus[]>([]);
@@ -75,14 +75,25 @@ export function ApiKeySettings({ settings }: { settings: Settings }) {
     (provider === "gemini" && settings.correctionProvider === "gemini") ||
     (provider === "speech" && settings.asrBackend === "openai-compatible"),
   );
-  const inactiveProviders = providers.filter((provider) => !activeProviders.includes(provider));
+  const visibleProviders = providers.filter((provider) => activeProviders.includes(provider) || provider === highlightedProvider);
+  const inactiveProviders = providers.filter((provider) => !visibleProviders.includes(provider));
 
   function renderProviderRow(provider: CredentialProvider) {
     const status = statuses.find((entry) => entry.provider === provider && entry.alias === aliases[provider].trim().toUpperCase());
     const label = provider === "speech" ? t("Speech API key") : provider === "openai" ? t("OpenAI API key") : t("Gemini API key");
+    const isActive = activeProviders.includes(provider);
+    const usageLabel = !isActive
+      ? t("Not in use")
+      : provider === "speech"
+        ? t("In use for Speech API")
+        : t("In use for AI writing");
     const valid = /^[\x21-\x7e]{1,2048}$/.test(drafts[provider]);
     return <form className="credential-row" key={provider} onSubmit={(event) => { event.preventDefault(); if (!busy && valid && status?.storeAvailable) void update(provider, drafts[provider]); }}>
-      <div className="credential-identity"><label htmlFor={`${fieldId}-${provider}`}>{label}</label>
+      <div className="credential-identity">
+        <div className="credential-heading">
+          <label htmlFor={`${fieldId}-${provider}`}>{label}</label>
+          <span className={`credential-usage${isActive ? " active" : ""}`}>{usageLabel}</span>
+        </div>
         <small id={`${fieldId}-${provider}-status`}>{aliases[provider]} — {t(!status ? "Not checked" : status.source === "credential_manager" ? "Saved in Credential Manager" : status.source === "environment" ? "Environment fallback" : "Not configured")}</small>
       </div>
       <input id={`${fieldId}-${provider}`} aria-describedby={`${fieldId}-${provider}-status`} type="password" autoComplete="new-password" spellCheck={false} maxLength={2048} disabled={busy || !status?.storeAvailable} value={drafts[provider]} onChange={(event) => setDrafts((old) => ({ ...old, [provider]: event.target.value }))} />
@@ -95,10 +106,10 @@ export function ApiKeySettings({ settings }: { settings: Settings }) {
   return <section className="api-key-settings settings-stack" aria-label={t("Provider API keys")}>
     <SettingsGroup
       title={t("API keys")}
-      description={t("Keys saved here use Windows Credential Manager and take effect without restarting. They are not saved in Settings or History. Environment and .env keys remain a fallback. Finish voice operations before changing keys.")}
+      description={t("Saved in Windows Credential Manager and applied immediately without restarting.")}
     >
-      {activeProviders.length > 0
-        ? activeProviders.map(renderProviderRow)
+      {visibleProviders.length > 0
+        ? visibleProviders.map(renderProviderRow)
         : <p className="compact-note">{t("Active providers run locally and do not require an API key.")}</p>}
     </SettingsGroup>
     {notice && <p role="status">{t(notice === "saved" ? "API key saved" : "Saved key deleted. Environment fallback may still apply.")}</p>}

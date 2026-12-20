@@ -63,6 +63,7 @@ export function SettingsPage({
   devices,
   recording,
   onRefreshDevices,
+  onOpenApiKeys,
   section = "all",
 }: {
   section?: SettingsSection;
@@ -71,6 +72,7 @@ export function SettingsPage({
   devices: AudioDevice[];
   recording: boolean;
   onRefreshDevices?: () => void;
+  onOpenApiKeys?: () => void;
 }) {
   const { language, t } = useI18n();
   const [shortcuts, setShortcuts] = useState(settings.shortcuts);
@@ -490,7 +492,7 @@ export function SettingsPage({
               if (event.key === "Escape") { setTranslationInstruction(settings.translationInstruction); suppressTranslationInstructionBlurRef.current = true; event.currentTarget.blur(); }
             }} />} />
         </SettingsGroup>
-        <AiCorrectionSettings settings={settings} onSave={onSave} recording={recording} />
+        <AiCorrectionSettings settings={settings} onSave={onSave} recording={recording} onOpenApiKeys={onOpenApiKeys} />
         <CollapsibleSection title={t("Style and personalization")} badge={styleBadge}>
           <PersonalizationProfiles settings={settings} profiles={profiles} profileDraftIsInvalid={profileDraftIsInvalid} onToggle={value => onSave({ personalizationEnabled: value })} onSaveGlobal={saveGlobalProfile} onSaveProfiles={saveProfiles} onEditProfiles={setProfiles} onCommitProfiles={commitProfiles} />
           <LearnedStyleList settings={settings} />

@@ -16,16 +16,15 @@ test.each(["4bit", "bf16"] as const)("Japanese model changes preserve Whisper %s
   const options = [{ value: "faster-whisper", label: "Whisper model" }, { value: "speech-cpp", label: "Japanese models (Vulkan)" }] as const;
   const props = { gpu: supportedJapaneseGpu, asrBackendOptions: [...options], modelLoading: false, onConfigureModel: configure, onSaveCustomModel: async () => true, onDiagnoseGpu: vi.fn() };
   const view = render(<I18nProvider language="en"><ModelsPage settings={settings} {...props} /></I18nProvider>);
-  const backend = screen.getByRole("combobox", { name: "ASR backend" });
-  fireEvent.change(backend, { target: { value: "builtin:speech-cpp" } });
-  fireEvent.change(screen.getByRole("combobox", { name: "Japanese model" }), { target: { value: "parakeet-tdt_ctc-0.6b-ja" } });
-  expect((backend as HTMLSelectElement).value).toBe("builtin:speech-cpp");
+  const modelSelect = screen.getByRole("combobox", { name: "Speech recognition model" });
+  fireEvent.change(modelSelect, { target: { value: "catalog:speech-cpp:parakeet-tdt_ctc-0.6b-ja" } });
+  expect((modelSelect as HTMLSelectElement).value).toBe("catalog:speech-cpp:parakeet-tdt_ctc-0.6b-ja");
   expect(screen.queryByRole("textbox", { name: "API base URL" })).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Load format" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
   expect(configure.mock.calls[0][0]).toMatchObject({ asrBackend: "speech-cpp", modelId: "parakeet-tdt_ctc-0.6b-ja", modelQuantization: format });
   view.rerender(<I18nProvider language="en"><ModelsPage {...props} settings={{ ...settings, ...configure.mock.calls[0][0] }} /></I18nProvider>);
-  fireEvent.change(backend, { target: { value: "builtin:faster-whisper" } });
+  fireEvent.change(modelSelect, { target: { value: "catalog:faster-whisper:" } });
   fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
   expect(configure.mock.calls[1][0]).toMatchObject({ asrBackend: "faster-whisper", modelId: null, modelQuantization: format });
 });
@@ -34,7 +33,8 @@ test("unsupported platforms cannot select or load Japanese models", () => {
   render(<I18nProvider language="en"><ModelsPage settings={{ ...defaultSettings, asrBackend: "speech-cpp" }} gpu={{ ...supportedJapaneseGpu, speechCppSupported: false }}
     asrBackendOptions={[{ value: "speech-cpp", label: "Japanese models (Vulkan)" }]}
     modelLoading={false} onConfigureModel={vi.fn()} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
-  expect((screen.getByRole("option", { name: "Japanese models (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
+  expect((screen.getByRole("option", { name: "Haas (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
+  expect((screen.getByRole("option", { name: "Parakeet TDT-CTC 0.6B (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByRole("button", { name: "Load Model" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText("Japanese Vulkan models require Windows x64. Select faster-whisper on this system.")).toBeTruthy();
 });
@@ -60,7 +60,7 @@ test("legacy unknown Japanese model IDs normalize to the pinned default on expli
   render(<I18nProvider language="en"><ModelsPage settings={{ ...defaultSettings, asrBackend: "speech-cpp", modelId: "stale-whisper-id" }} gpu={supportedJapaneseGpu}
     asrBackendOptions={[{ value: "speech-cpp", label: "Japanese models (Vulkan)" }]}
     modelLoading={false} onConfigureModel={configure} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
-  expect((screen.getByRole("combobox", { name: "Japanese model" }) as HTMLSelectElement).value).toBe("haas-ja-v1.0");
+  expect((screen.getByRole("combobox", { name: "Speech recognition model" }) as HTMLSelectElement).value).toBe("catalog:speech-cpp:haas-ja-v1.0");
   fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
   expect(configure.mock.calls[0][0].modelId).toBe("haas-ja-v1.0");
 });
@@ -70,7 +70,7 @@ test("pinned Japanese backend cannot save arbitrary speech.cpp model IDs", () =>
     asrBackendOptions={[{ value: "speech-cpp", label: "Japanese models (Vulkan)" }]}
     modelLoading={false} onConfigureModel={vi.fn()} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
   expect(screen.queryByRole("group", { name: "Additional Models" })).toBeNull();
-  fireEvent.change(screen.getByRole("combobox", { name: "ASR backend" }), { target: { value: "__additional_model__" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition model" }), { target: { value: "__additional_model__" } });
   const dialog = screen.getByRole("dialog", { name: "Add an ASR model" });
   expect(within(dialog).queryByRole("option", { name: "Japanese models (Vulkan)" })).toBeNull();
   expect((within(dialog).getByRole("combobox") as HTMLSelectElement).value).toBe("faster-whisper");
@@ -180,7 +180,7 @@ test("custom model dialog uses native modal lifecycle and restores launcher focu
   const show = vi.spyOn(HTMLDialogElement.prototype, "showModal");
   const close = vi.spyOn(HTMLDialogElement.prototype, "close");
   render(<I18nProvider language="en"><ModelsPage settings={defaultSettings} gpu={null} asrBackendOptions={[{ value: "faster-whisper", label: "Whisper model" }]} modelLoading={false} onConfigureModel={vi.fn()} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
-  const launcher = screen.getByRole("combobox", { name: "ASR backend" });
+  const launcher = screen.getByRole("combobox", { name: "Speech recognition model" });
   act(() => launcher.focus());
   fireEvent.change(launcher, { target: { value: "__additional_model__" } });
   const dialog = screen.getByRole("dialog", { name: "Add an ASR model" });
@@ -197,7 +197,7 @@ test("custom model dialog uses native modal lifecycle and restores launcher focu
 test("saving a custom model guards dismissal and restores focus after success", async () => {
   let saved!: (value: boolean) => void;
   render(<I18nProvider language="en"><ModelsPage settings={defaultSettings} gpu={null} asrBackendOptions={[{ value: "faster-whisper", label: "Whisper model" }]} modelLoading={false} onConfigureModel={vi.fn()} onSaveCustomModel={() => new Promise(resolve => { saved = resolve; })} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
-  const launcher = screen.getByRole("combobox", { name: "ASR backend" });
+  const launcher = screen.getByRole("combobox", { name: "Speech recognition model" });
   fireEvent.change(launcher, { target: { value: "__additional_model__" } });
   const dialog = screen.getByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Model ID" }), { target: { value: "model-id" } });

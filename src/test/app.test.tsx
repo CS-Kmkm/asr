@@ -498,15 +498,19 @@ test("model configuration and unsaved API key drafts survive settings category c
   ]);
   render(<App />);
   await navigate("Models");
+  expect(screen.getByLabelText("OpenAI API key").closest("[hidden]")).not.toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition model" }), { target: { value: "catalog:vibevoice:" } });
+  await navigate("API keys");
   const key = screen.getByLabelText("OpenAI API key");
+  expect(key.closest("[hidden]")).toBeNull();
   await waitFor(() => expect(key).toHaveProperty("disabled", false));
   fireEvent.change(key, { target: { value: "test-only-unsaved-key" } });
-  fireEvent.change(screen.getByRole("combobox", { name: "ASR backend" }), { target: { value: "builtin:vibevoice" } });
   await navigate("Privacy");
   expect(key.closest("[hidden]")).not.toBeNull();
-  await navigate("Models");
+  await navigate("API keys");
   expect(screen.getByLabelText("OpenAI API key")).toHaveProperty("value", "test-only-unsaved-key");
-  expect(screen.getByRole("combobox", { name: "ASR backend" })).toHaveProperty("value", "builtin:vibevoice");
+  await navigate("Models");
+  expect(screen.getByRole("combobox", { name: "Speech recognition model" })).toHaveProperty("value", "catalog:vibevoice:");
   expect(updateSettings).not.toHaveBeenCalled();
 });
 test("History entry and shortcut completion refresh retained rows", async () => {
@@ -864,7 +868,7 @@ test("model configuration waits for preceding settings saves before loading", as
   fireEvent.click(screen.getByRole("switch", { name: "Interaction sounds" }));
   await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
   await navigate("Models");
-  fireEvent.change(screen.getByRole("combobox", { name: "ASR backend" }), { target: { value: "builtin:vibevoice" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition model" }), { target: { value: "catalog:vibevoice:" } });
   fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
   expect(updateSettings).toHaveBeenCalledTimes(1);
   expect(loadModel).not.toHaveBeenCalled();
@@ -885,7 +889,7 @@ test("custom model creation waits for queued settings and preserves their values
   fireEvent.click(screen.getByRole("switch", { name: "Interaction sounds" }));
   await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
   await navigate("Models");
-  fireEvent.change(screen.getByRole("combobox", { name: "ASR backend" }), { target: { value: "__additional_model__" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition model" }), { target: { value: "__additional_model__" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Model ID" }), { target: { value: "org/custom" } });
   fireEvent.click(screen.getByRole("button", { name: "Add Model" }));
   expect(updateSettings).toHaveBeenCalledTimes(1);
