@@ -19,7 +19,7 @@
 
   --ink-primary: #1d1d1f;
   --ink-secondary: #5c5c66;
-  --ink-tertiary: #73737d;
+  --ink-tertiary: #64646e;
 
   --line-hairline: rgba(0, 0, 0, 0.08);
   --line-subtle: rgba(0, 0, 0, 0.06);
@@ -86,14 +86,14 @@
 
   --ink-primary: #f2f2f5;
   --ink-secondary: #a1a1aa;
-  --ink-tertiary: #787882;
+  --ink-tertiary: #8b8b96;
 
   --line-hairline: rgba(255, 255, 255, 0.08);
   --line-subtle: rgba(255, 255, 255, 0.07);
   --line-control: rgba(255, 255, 255, 0.15);
 
-  --accent: #0a84ff;
-  --accent-hover: #3399ff;
+  --accent: #0b74e5;
+  --accent-hover: #2b8cf5;
   --accent-soft: rgba(10, 132, 255, 0.16);
   --accent-ink: #64b0ff;
   --on-accent: #ffffff;
@@ -204,6 +204,7 @@ select, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not
 textarea { width: min(var(--control-width), 100%); padding: 6px 10px; line-height: 1.45; resize: vertical; }
 input:not(:disabled):hover, select:not(:disabled):hover, textarea:not(:disabled):hover { background: var(--bg-control-hover); }
 input:focus, select:focus, textarea:focus { background: var(--bg-control); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 input:disabled, select:disabled, textarea:disabled { opacity: .55; cursor: not-allowed; }
 input::placeholder, textarea::placeholder { color: var(--ink-tertiary); }
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--accent); }
@@ -477,7 +478,7 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 .setting-row > :last-child:not(:first-child) { flex-shrink: 0; max-width: 56%; }
 .setting-row strong { font-size: 13px; font-weight: 500; color: var(--ink-primary); }
 .setting-row p { margin: 3px 0 0; max-width: 560px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-.setting-row > select, .setting-row > input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]) { width: var(--control-width); }
+.setting-row > :where(select, input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])) { width: var(--control-width); }
 .setting-row input, .setting-row select, .setting-row textarea { max-width: 100%; }
 /* Multi-line controls align with the label's first line. */
 .setting-row:has(> textarea, > .commit-field textarea, > .shortcut-list, > .profile-list, > .profile-controls, > .shortcut-item .settings-warning) { align-items: flex-start; }
