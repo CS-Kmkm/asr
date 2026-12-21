@@ -25,10 +25,7 @@ export function AiCorrectionSettings({ settings, onSave, recording = false, afte
   });
   return (
     <div className="settings-stack ai-correction-panel">
-      <SettingsGroup
-        title={t("AI provider")}
-        description={t("Used for AI text correction, translation, editing, and Ask.")}
-      >
+      <SettingsGroup title={t("AI provider")}>
         <SettingRow
           title={t("Provider")}
           control={

@@ -333,6 +333,7 @@ export function ModelsPage({
     <section className="grid">
       <div className="span-2 settings-stack">
         <SettingsGroup title={t("Speech recognition model")}>
+          <div className="model-picker">
           <SettingRow
             title={t("Model")}
             control={
@@ -427,6 +428,7 @@ export function ModelsPage({
               )}
             </div>
             <p className={`model-summary-guidance${summaryWarning ? " warning" : ""}`}>{summaryGuidance}</p>
+          </div>
           </div>
           {backend === "openai-compatible" && (
             <>

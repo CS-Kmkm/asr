@@ -372,17 +372,14 @@ export function SettingsPage({
             control={<GainSlider label={t("Input gain")} value={settings.inputGainPercent} onCommit={(value) => onSave({ inputGainPercent: value })} />} />
           <SettingRow title={t("Smart Dictate/Edit")}
             detail={t("The Dictation shortcut edits selected text and dictates when nothing is selected.")}
-            detailMode="inline"
             help={t("Checks your selection without AI when pressed; if unreadable (such as a password field), the result is copied instead of replacing text. Editing uses your AI provider, and automatic voice mode takes precedence.")}
             control={<Toggle label={t("Smart Dictate/Edit")} checked={settings.smartDictateEdit} disabled={recording || settings.automaticVoiceMode} onChange={(value) => onSave({ smartDictateEdit: value })} />} />
           <SettingRow title={t("Automatic voice mode")}
             detail={t("Voice mode detection runs locally. Model files download on first load and stay cached. Editing, translation and answers still use the configured AI provider.")}
-            detailMode="inline"
-            help={t("The Dictation shortcut picks Dictate, Translate, Edit, or Ask from your speech (select text first to edit or translate). Other mode shortcuts stay fixed.")}
+            help={[t("The Dictation shortcut picks Dictate, Translate, Edit, or Ask from your speech (select text first to edit or translate). Other mode shortcuts stay fixed."), t("Load the decision model on the Models page before recording. If a decision is unavailable or uncertain, selected text stays unchanged.")].join("\n\n")}
             control={<Toggle label={t("Automatic voice mode")} checked={settings.automaticVoiceMode} disabled={recording || (!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice))} onChange={(value) => onSave({ automaticVoiceMode: value })} />} />
           {!settings.automaticVoiceMode && decisionConflictsWithAsr(settings.asrBackend, settings.asrDevice) && <p className="settings-note">{translateAppMessage(language, "Automatic voice mode cannot share the speech worker with this ASR runtime. Choose CPU as the speech device for ONNX Runtime models, select another ASR backend, or turn off automatic voice mode.")}</p>}
           {settings.automaticVoiceMode && <>
-            <p className="settings-note">{t("Load the decision model on the Models page before recording. If a decision is unavailable or uncertain, selected text stays unchanged.")}</p>
             <SettingRow title={t("Decision model")} control={<select aria-label={t("Decision model")} disabled={recording} value={settings.decisionModel} onChange={(event) => onSave({ decisionModel: event.target.value })}>
               <option value="Cloudflare/clef-flash">Clef-Flash 9B</option><option value="Cloudflare/clef">Clef</option>
             </select>} />
@@ -432,7 +429,7 @@ export function SettingsPage({
         </SettingsGroup>
         <SettingsGroup title={t("Additional shortcuts")}>
           <SettingRow title={t("Selected-text translation hotkey")}
-            control={<div className="shortcut-item">
+            control={<div className="shortcut-item shortcut-single">
               <ShortcutField value={translationHotkey} label={t("Selected-text translation hotkey")} onChange={(value) => { setTranslationHotkey(value); setShortcutError(null); }} onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter") { event.preventDefault(); commitShortcuts(); event.currentTarget.blur(); }
@@ -511,7 +508,7 @@ export function SettingsPage({
               {uiLocaleRegistry.map(({ tag, label }) => <option key={tag} value={tag}>{t(label)}</option>)}
             </select>} />
           <SettingRow title={t("Appearance")}
-            control={<select className="appearance-select" value={settings.theme} onChange={(event) => onSave({ theme: event.target.value as Settings["theme"] })}>
+            control={<select value={settings.theme} onChange={(event) => onSave({ theme: event.target.value as Settings["theme"] })}>
               <option value="system">{t("System")}</option><option value="light">{t("Light")}</option><option value="dark">{t("Dark")}</option>
             </select>} />
           <SettingRow title={t("Start with Windows")}
@@ -571,7 +568,7 @@ function PersonalizationProfiles({
   return (
     <section className="panel personalization-panel">
       <div className="section-heading personalization-heading">
-        <div className="setting-title"><h2>{t("Personalization profiles")}</h2><HelpHint label={t("Personalization profiles")}>{[t("Structured style settings are retained locally; no transcript examples are stored."), t("For Dictate, profiles require AI text correction. Ask and Edit use them when Personalization is on.")].join("\n\n")}</HelpHint></div>
+        <div className="setting-title"><h3 className="subsection-title">{t("Personalization profiles")}</h3><HelpHint label={t("Personalization profiles")}>{[t("Structured style settings are retained locally; no transcript examples are stored."), t("For Dictate, profiles require AI text correction. Ask and Edit use them when Personalization is on.")].join("\n\n")}</HelpHint></div>
         <Toggle label={t("Personalization")} checked={settings.personalizationEnabled} onChange={onToggle} />
       </div>
       <div hidden={!settings.personalizationEnabled}>
@@ -604,7 +601,7 @@ function PersonalizationProfiles({
       <div className="profile-list">
         <div className="setting-title"><strong>{t("Scoped profiles")}</strong><HelpHint label={t("Scoped profiles")}>{t("Precedence is fixed: exact app > category > global. List order has no effect.")}</HelpHint></div>
         <RecentAppPicker scopes={profiles.map((entry) => entry.scope)} onChoose={(scope) => onSaveProfiles([...profiles, { scope, profile: { ...defaultGlobal } }])} />
-        {profileDraftIsInvalid && <p role="alert">{t("Profile scopes must be valid and unique before changes are saved.")}</p>}
+        {profileDraftIsInvalid && <p className="settings-error" role="alert">{t("Profile scopes must be valid and unique before changes are saved.")}</p>}
         {profiles.map((item, index) => (
           <div className="setting-row" key={index}>
             <label className="profile-field"><span>{t("Applies to")}</span>

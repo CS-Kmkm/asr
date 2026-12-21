@@ -79,12 +79,10 @@ export function PrivacyPage({
           control={<Toggle label={t("Live transcription preview")} checked={settings.asrBackend === "openai-compatible" ? settings.cloudLivePreviewEnabled : settings.livePreviewEnabled ?? true} onChange={(enabled) => onSave(settings.asrBackend === "openai-compatible" ? { cloudLivePreviewEnabled: enabled } : { livePreviewEnabled: enabled })} />} />
         {settings.asrBackend === "faster-whisper" && <SettingRow title={t("Faster live preview")}
           detail={t("Greedy decoding for the preview only; the final text is unchanged.")}
-          detailMode="inline"
           help={t("Uses faster greedy decoding for preview to lower GPU/CPU load while recording. Preview may be less accurate; final transcription is unchanged.")}
           control={<Toggle label={t("Faster live preview")} checked={settings.livePreviewFastDecode} disabled={!(settings.livePreviewEnabled ?? true)} onChange={(enabled) => onSave({ livePreviewFastDecode: enabled })} />} />}
       </SettingsGroup>
       <CollapsibleSection title={t("Saved API keys")}>
-        <p className="compact-note">{t("Saved in Windows Credential Manager and applied immediately without restarting.")}</p>
         <ApiKeySettings settings={settings} inline showUsage />
       </CollapsibleSection>
     </div>

@@ -99,7 +99,7 @@ export function SettingsRepairBanner({ settings }: { settings: Settings }) {
       .finally(() => setSaving(false));
   };
   return (
-    <section className="panel" aria-labelledby="settings-repair-title">
+    <section className="panel settings-repair" aria-labelledby="settings-repair-title">
       <p id="settings-repair-title" className="settings-error" role="alert">
         {t("Some stored settings could not be read by this version, so these fields use fallback values for now:")}
       </p>
@@ -116,7 +116,7 @@ export function SettingsRepairBanner({ settings }: { settings: Settings }) {
         })}
       </ul>
       <p>{t("The stored values were not changed. The button below saves only the fallback values the app is currently using for these fields, not any other change.")}</p>
-      <button type="button" disabled={saving} onClick={() => void persist()}>
+      <button type="button" className="secondary" disabled={saving} onClick={() => void persist()}>
         {t("Save the values in use for these fields")}
       </button>
       {failed && <p className="settings-error" role="alert">{t("The current values could not be saved.")}</p>}

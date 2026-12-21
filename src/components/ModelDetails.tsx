@@ -112,7 +112,7 @@ export function ModelDetails({ backend, modelId, model }: { backend: AsrBackend;
     <section className="model-details" aria-label={t("Model details")}>
       <h3>{t("Model details")}: {custom ? modelId : entry.displayName}</h3>
       {custom && <p>{t("Custom model: languages, license, provenance and memory are not in the catalog. Runtime capabilities follow its backend.")}</p>}
-      <dl className="data-flow model-facts">
+      <dl className="model-facts">
         <Fact label={t("Speech languages")}>{entry.languageScope ? t(languageLabels[entry.languageScope]) : t("Not confirmed")}</Fact>
         <Fact label={t("Recognition method")}>{entry.inference.map((mode) => t(inferenceLabels[mode])).join(" / ")}</Fact>
         <Fact label={t("Runtime")}>{devices}{entry.weightFormat ? ` · ${entry.weightFormat}` : ""}</Fact>

@@ -57,21 +57,23 @@ export function SetupTests({ state, modelReady, disabled, onPrepare, onBusyChang
     finally { if (mounted.current) setCancelling(false); }
   }
   return <fieldset className="setup-tests">
-    <legend>{t("Try dictation and insertion")} <HelpHint label={t("Try dictation and insertion")}>{t("Dictation tests show raw recognized text without AI correction, insertion or History. Cloud speech still requires consent.")}</HelpHint></legend>
-    <button
-      type="button"
-      className="secondary"
-      disabled={recordingTest ? pending || cancelling : disabled || pending || active || busy || !modelReady}
-      onClick={() => {
-        if (recordingTest && ownedId !== null) void run(async () => { await stopDictationTest(ownedId); });
-        else void run(() => start(false));
-      }}
-    >{t(recordingTest ? "Stop test and transcribe" : "Test dictation")}</button>
-    <button type="button" disabled={cancelling || !active} onClick={() => { void cancel(); }}>{t("Cancel test")}</button>
-    {ours && state.message && <p role="status">{translateAppMessage(language, state.message, state.messageCode)}</p>}
-    {result !== null && <div><pre>{result}</pre><IconButton icon="copy" label={t("Copy result")} disabled={pending} onClick={() => { void run(() => copyToClipboard(result)); }} /></div>}
-    {error && <p role="alert">{t("Setup test failed. Check the app status and try again.")}</p>}
-    <div>
+    <legend className="setting-title"><strong>{t("Try dictation and insertion")}</strong> <HelpHint label={t("Try dictation and insertion")}>{t("Dictation tests show raw recognized text without AI correction, insertion or History. Cloud speech still requires consent.")}</HelpHint></legend>
+    <div className="button-row">
+      <button
+        type="button"
+        className="secondary"
+        disabled={recordingTest ? pending || cancelling : disabled || pending || active || busy || !modelReady}
+        onClick={() => {
+          if (recordingTest && ownedId !== null) void run(async () => { await stopDictationTest(ownedId); });
+          else void run(() => start(false));
+        }}
+      >{t(recordingTest ? "Stop test and transcribe" : "Test dictation")}</button>
+      <button type="button" disabled={cancelling || !active} onClick={() => { void cancel(); }}>{t("Cancel test")}</button>
+    </div>
+    {ours && state.message && <p role="status" className="compact-note">{translateAppMessage(language, state.message, state.messageCode)}</p>}
+    {result !== null && <div className="setup-test-result"><pre>{result}</pre><IconButton icon="copy" label={t("Copy result")} disabled={pending} onClick={() => { void run(() => copyToClipboard(result)); }} /></div>}
+    {error && <p className="settings-error" role="alert">{t("Setup test failed. Check the app status and try again.")}</p>}
+    <div className="setup-test-insertion">
       <p id={insertionInstructionsId} className="compact-note">{t("Switch to another app's text field within 3 seconds; a sample will be inserted.")}</p>
       <button type="button" aria-describedby={insertionInstructionsId} disabled={disabled || pending || active || busy} onClick={() => { void run(() => start(true)); }}>{t("Test insertion")}</button>
     </div>

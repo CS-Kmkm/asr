@@ -870,7 +870,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
             </button>
           ))}
           <div className="nav-divider" />
-          <button aria-label={t("Settings")} title={t("Settings")} className={`nav-item${settingsArea ? " active" : ""}`} aria-expanded={settingsArea} onClick={() => setPage("settings")}>
+          <button aria-label={t("Settings")} title={t("Settings")} className="nav-item nav-parent" aria-expanded={settingsArea} onClick={() => setPage("settings")}>
             <Icon name="settings" size={18} />
             <span className="nav-label">{t("Settings")}</span>
           </button>
@@ -896,7 +896,7 @@ function MainAppContent({ onLanguageChange }: { onLanguageChange: (language: Set
         </nav>
       </aside>
 
-      <main id="main-content" tabIndex={-1}>
+      <main id="main-content" tabIndex={-1} data-page={page}>
         <header>
           <div>
             <h1 ref={pageHeadingRef} tabIndex={-1}>{t(pageLabel)}</h1>

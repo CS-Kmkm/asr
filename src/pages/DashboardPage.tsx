@@ -34,7 +34,7 @@ export function DashboardPage({ state, settings, model, statusLabel, recordingAc
   return <section className="dashboard-layout">
     <article className="recording-card" aria-labelledby="recording-title">
       <span className={`recording-symbol ${state.phase}`} aria-hidden="true">
-        <Icon name={state.phase === "recording" ? "stop" : "microphone"} size={22} />
+        <Icon name={state.phase === "recording" ? "stop" : "microphone"} size={24} />
       </span>
       <div className="recording-copy">
         <h2 id="recording-title">{state.phase === "idle" ? t("Ready when you are") : statusLabel}</h2>
@@ -57,13 +57,13 @@ export function DashboardPage({ state, settings, model, statusLabel, recordingAc
     <article className="latest-result" aria-labelledby="latest-result-title">
       <div className="section-heading">
         <h2 id="latest-result-title">{t("Latest result")}</h2>
-        {state.lastResult && <IconButton icon="copy" label={t("Copy")} onClick={() => onCopyResult(state.lastResult!)} />}
+        <div className="section-heading-actions">
+          <button className="text-button" onClick={onOpenHistory}>{t("View history")} <span aria-hidden="true">→</span></button>
+          {state.lastResult && <IconButton icon="copy" label={t("Copy")} onClick={() => onCopyResult(state.lastResult!)} />}
+        </div>
       </div>
       {state.lastResult ? <div className="result-text" onDoubleClick={() => onCopyResult(state.lastResult!)}>{state.lastResult}</div>
         : <p className="result-placeholder">{t("No result yet")}</p>}
-      <div className="latest-result-footer">
-        <button className="text-button" onClick={onOpenHistory}>{t("View history")} <span aria-hidden="true">→</span></button>
-      </div>
     </article>
 
     <div className="dashboard-support">

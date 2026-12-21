@@ -119,7 +119,6 @@ export function SetupPage({
         <SettingRow
           title={t("Global hotkey")}
           detail={t(settings.holdToTalk.dictate ? "Hold the shortcut to record. Release it to stop." : "Press once to record. Press again to stop.")}
-          detailMode="inline"
           control={
             <ShortcutField label={t("Global hotkey")} value={settings.shortcuts.dictate[0]} onChange={(value) => onSettingsChange({ ...settings, shortcuts: { ...settings.shortcuts, dictate: [value, ...settings.shortcuts.dictate.slice(1)] } })} />
           }

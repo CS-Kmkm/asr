@@ -160,10 +160,7 @@ export function ApiKeySettings({
   }
 
   return <section className="api-key-settings settings-stack" aria-label={t("Provider API keys")}>
-    <SettingsGroup
-      title={t("API keys")}
-      description={t("Saved in Windows Credential Manager and applied immediately without restarting.")}
-    >
+    <SettingsGroup title={t("API keys")}>
       {visibleProviders.length > 0
         ? visibleProviders.map(renderProviderRow)
         : <p className="compact-note">{t("Active providers run locally and do not require an API key.")}</p>}
