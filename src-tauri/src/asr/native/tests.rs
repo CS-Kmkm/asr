@@ -28,7 +28,7 @@ for line in sys.stdin:
 sys.exit(23)
 "#;
 
-fn fixture(root: &Path, mode: &str) -> WorkerCommand {
+pub(super) fn fixture(root: &Path, mode: &str) -> WorkerCommand {
     let mut cmd =
         WorkerCommand::python(std::env::var_os("ASR_PYTHON").unwrap_or_else(|| "python".into()));
     cmd.args = ["-u", "-c", PEER, mode, "--device", "CPU"]

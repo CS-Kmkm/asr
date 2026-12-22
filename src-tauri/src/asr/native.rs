@@ -17,6 +17,7 @@ use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 pub(super) mod artifacts;
 mod download;
+pub(crate) mod speech_gate;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests;
 

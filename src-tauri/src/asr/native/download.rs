@@ -1,4 +1,4 @@
-use super::{worker_error, AsrError, Speech};
+use super::{worker_error, AsrError, Speech, MODEL_ARTIFACT};
 use crate::{asr::LoadProgress, model_catalog::pinned_model};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
@@ -13,37 +13,45 @@ impl Speech {
         &self,
         progress: &broadcast::Sender<LoadProgress>,
     ) -> Result<(), AsrError> {
-        if self.offline_only {
-            return Err(worker_error(
-                "model_not_cached",
-                "Offline mode requires the model already cached",
-            ));
-        }
         let source = pinned_model("speech-cpp", self.model_id)
             .and_then(|model| model.source.as_ref())
             .ok_or(AsrError::Crashed)?;
-        let (target, expected) = &self.artifacts[2];
         let (Some(revision), Some(filename)) = (&source.revision, &source.file) else {
             return Err(AsrError::Crashed);
         };
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .read_timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(network_error)?;
-        let url = format!(
-            "https://huggingface.co/{}/resolve/{revision}/{filename}",
-            source.repo
-        );
-        let report = |completed_bytes| {
+        self.fetch(&source.repo, revision, filename, |completed_bytes| {
             let _ = progress.send(LoadProgress {
                 stage: "download".into(),
                 model: Some(self.model_id.into()),
                 completed_bytes: Some(completed_bytes),
                 total_bytes: Some(self.model_size),
             });
-        };
+        })
+        .await
+    }
+
+    /// Downloads the file of the model slot, unless offline mode is on.
+    pub(super) async fn fetch(
+        &self,
+        repo: &str,
+        revision: &str,
+        filename: &str,
+        report: impl Fn(u64),
+    ) -> Result<(), AsrError> {
+        if self.offline_only {
+            return Err(worker_error(
+                "model_not_cached",
+                "Offline mode requires the model already cached",
+            ));
+        }
+        let (target, expected) = &self.artifacts[MODEL_ARTIFACT];
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(network_error)?;
+        let url = format!("https://huggingface.co/{repo}/resolve/{revision}/{filename}");
         report(0);
         let response = client
             .get(url)

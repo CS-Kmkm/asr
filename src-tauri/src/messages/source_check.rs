@@ -206,6 +206,7 @@ impl Resolver<'_> {
                 // from capture_failure_message, checked by the catalogue's
                 // message-producer tests.
                 | ("pipeline/stop.rs", "capture", "message")
+                | ("pipeline/stop.rs", "recognize", "copy")
                 | ("pipeline/orchestration.rs", "run", "message")
                 // TerminalPhaseGuard forwards its checked terminal-state messages.
                 | ("pipeline/history_text.rs", "run", "message")
