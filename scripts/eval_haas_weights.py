@@ -68,7 +68,7 @@ def run(args: argparse.Namespace, manifest: str, front_end: str, label: str, mod
     path = args.output / f"{condition}.{front_end}.{label}.json"
     base = Path("bench_data/manifests")
     prepared_from = {"manifest": digest(base / f"{manifest}.json"), "dsp": digest(Path(dsp.__file__)), "prepare": digest(Path(__file__))}
-    inputs = {**prepared_from, "model": model_digest}
+    inputs = {**prepared_from, "model": model_digest, "scorer": digest(Path(score_asr.__file__)), "speech": digest(args.speech)}
     if path.exists():
         return reuse(path, inputs)
     items = json.loads((base / f"{manifest}.json").read_text(encoding="utf-8"))["items"]
