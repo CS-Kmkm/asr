@@ -334,13 +334,36 @@ fn minimum_statistics_floor(samples: &[f32], sample_rate: u32) -> f32 {
 }
 
 /// The quietest mean power of `FLOOR_WINDOW_FRAMES` consecutive frame RMS
-/// `levels`, as RMS, ignoring leading digital silence. Unlike a percentile
-/// it does not rise when pauses are only a small part of the recording.
+/// `levels`, as RMS. Unlike a percentile it does not rise when pauses are only
+/// a small part of the recording. Leading digital silence is ignored, and so
+/// are later dropouts with the partly silent frames beside them: a few zeros
+/// must not pass room noise off as speech. Digital silence that makes up a
+/// fifth of the rest is the real background, as with a gated microphone.
 pub(super) fn floor_of_levels(levels: &[f32]) -> f32 {
-    let Some(first) = levels.iter().position(|rms| *rms >= MINIMUM_NOISE_FLOOR) else {
+    let silent = |rms: &f32| *rms < MINIMUM_NOISE_FLOOR;
+    let Some(first) = levels.iter().position(|rms| !silent(rms)) else {
         return MINIMUM_NOISE_FLOOR;
     };
     let levels = &levels[first..];
+    let dropouts = levels.iter().filter(|rms| silent(rms)).count();
+    if dropouts * 5 >= levels.len() {
+        return MINIMUM_NOISE_FLOOR;
+    }
+    let mut kept = Vec::new();
+    if dropouts > 0 {
+        kept.extend(
+            (0..levels.len())
+                .filter(|&at| {
+                    let beside = at.saturating_sub(1)..(at + 2).min(levels.len());
+                    !levels[beside].iter().any(silent)
+                })
+                .map(|at| levels[at]),
+        );
+        if kept.is_empty() {
+            return MINIMUM_NOISE_FLOOR;
+        }
+    }
+    let levels = if dropouts > 0 { &kept[..] } else { levels };
     let quietest = levels
         .windows(FLOOR_WINDOW_FRAMES.min(levels.len()))
         .map(|window| {
@@ -870,8 +893,13 @@ mod tests {
         // One weak frame does not define the floor; five consecutive ones do.
         let levels = [0.1, 0.1, 0.001, 0.1, 0.1, 0.1, 0.02, 0.01, 0.02, 0.01, 0.02];
         assert!((floor(&levels) - mean(&levels[6..])).abs() < 1e-7);
-        // Leading digital silence is a starting device; later silence is not.
+        // Leading digital silence is a starting device.
         let mut started = vec![0.0; 12];
+        started.extend([0.01; 8]);
+        assert!((floor(&started) - 0.01).abs() < 1e-7);
+        // A later dropout is ignored with the frames it cuts into, until
+        // digital silence is a fifth of the recording.
+        started.extend([0.004, 0.0, 0.0, 0.0, 0.003]);
         started.extend([0.01; 8]);
         assert!((floor(&started) - 0.01).abs() < 1e-7);
         started.extend([0.0; 5]);
@@ -1252,6 +1280,26 @@ mod tests {
             let speech = 4_800..;
             for (output, input) in samples[speech.clone()].iter().zip(&high_passed[speech]) {
                 assert!((output - input * gain).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_digital_dropout_does_not_turn_room_noise_into_speech() {
+        let config = super::super::CaptureConfig {
+            processing_profile: AudioProcessingProfile::QuietWhisper,
+            feature_normalized_model: true,
+            ..super::super::CaptureConfig::default()
+        };
+        for rms in [0.001_26, 0.002_8] {
+            for zeros in [320, 960, 1_280, 1_920] {
+                // Unaligned with the frames, in the middle and at the end.
+                for start in [16_100, 48_000 - zeros] {
+                    let mut samples = lcg_noise(48_000, rms, 7);
+                    samples[start..start + zeros].fill(0.0);
+                    let (vad, ..) = process_config(&mut samples, &config);
+                    assert!(!vad.contains_voice, "{rms} {zeros} {start}: {vad:?}");
+                }
             }
         }
     }

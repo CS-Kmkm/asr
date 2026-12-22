@@ -379,8 +379,10 @@ class QuietWhisperV2Tests(unittest.TestCase):
         self.assertAlmostEqual(floor([0.01] * 6 + [0.001] + [0.01] * 6),
                                math.sqrt((4 * 0.01 ** 2 + 0.001 ** 2) / 5), places=7)
         self.assertAlmostEqual(floor([0.02] * 4 + [0.001] * 5 + [0.02] * 4), 0.001, places=7)
-        # Leading digital silence is dropped, later digital silence is not.
+        # Leading digital silence is dropped, and so is a dropout with the frames it cuts into;
+        # digital silence that is a fifth of the rest is the real background.
         self.assertAlmostEqual(floor([0.0] * 10 + [0.01] * 6), 0.01, places=7)
+        self.assertAlmostEqual(floor([0.01] * 8 + [0.004, 0.0, 0.0, 0.003] + [0.01] * 8), 0.01, places=7)
         self.assertEqual(floor([0.01] * 6 + [0.0] * 5), f32(1e-5))
         # Fewer than five frames use all of them; an incomplete last frame is ignored.
         self.assertAlmostEqual(floor([0.01, 0.02], extra=FRAME - 1), math.sqrt(0.00025), places=7)

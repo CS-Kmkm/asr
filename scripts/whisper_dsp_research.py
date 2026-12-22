@@ -596,8 +596,13 @@ def _minimum_statistics(levels: Sequence[float], *, exact_f32: bool = True) -> f
     while start < len(levels) and levels[start] < minimum:
         start += 1  # digital silence before the device delivers audio
     levels = levels[start:]
-    if not levels:
-        return minimum
+    silent = [level < minimum for level in levels]
+    if sum(silent) * 5 >= len(levels):
+        return minimum  # nothing left, or digital silence is the real background
+    if any(silent):  # dropouts, with the partly silent frames beside them
+        levels = [level for at, level in enumerate(levels) if not any(silent[max(at - 1, 0):at + 2])]
+        if not levels:
+            return minimum
     window = min(V2_FLOOR_WINDOW_FRAMES, len(levels))
     powers = []
     for first in range(len(levels) - window + 1):
