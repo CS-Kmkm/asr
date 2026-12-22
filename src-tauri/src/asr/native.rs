@@ -51,7 +51,7 @@ const RUNTIME_FILES: [(&str, &str); 14] = [
     ),
     (
         "ggml-cpu-cannonlake.dll",
-        "79bc5e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f70",
+        "79bc65e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f7",
     ),
     (
         "ggml-cpu-cascadelake.dll",
