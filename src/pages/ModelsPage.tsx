@@ -40,6 +40,7 @@ function pinnedModelId(backend: AsrBackend, modelId: string) {
 }
 
 const japaneseModelDetails: Partial<Record<string, MessageKey>> = {
+  "haas-ja-v1.5": "Japanese only. Vulkan encoder and CPU decoder; Q8_0. Downloads about 690 MB on first load.",
   "haas-ja-v1.0": "Japanese only. Haas had the fewest errors on long Japanese clips in a 12-clip CPU comparison.",
   "parakeet-tdt_ctc-0.6b-ja": "Japanese only. Parakeet had the fewest errors on mixed Japanese–English clips in a 12-clip CPU comparison.",
   "qwen3-asr-0.6b": "Multilingual. Qwen accepts dictionary words during recognition. The 0.6B model used more time and memory than Haas and Parakeet in a 12-clip CPU comparison.",
@@ -61,6 +62,7 @@ const MULTILINGUAL_ORDER: string[] = [
 const CATALOG_SHORT_LABELS: Partial<Record<string, string>> = {
   "faster-whisper:large-v3-turbo": "Whisper large-v3-turbo",
   "vibevoice:microsoft/VibeVoice-ASR-HF": "VibeVoice-ASR (CUDA)",
+  "speech-cpp:haas-ja-v1.5": "Haas v1.5 (Vulkan)",
   "speech-cpp:haas-ja-v1.0": "Haas (Vulkan)",
   "speech-cpp:parakeet-tdt_ctc-0.6b-ja": "Parakeet TDT-CTC 0.6B (Vulkan)",
   "speech-cpp:qwen3-asr-0.6b": "Qwen3-ASR 0.6B (Vulkan)",

@@ -392,6 +392,21 @@ pub const SPEECH_LOCALES: [&str; 13] = [
     "de-DE", "pt-BR", "pt-PT",
 ];
 
+/// The backend, model ID and load format a new profile starts with. An explicit
+/// speech locale takes precedence over the UI language.
+pub fn default_asr_for_language(
+    ui_language: &str,
+    speech_locale: Option<&str>,
+) -> (&'static str, Option<&'static str>, &'static str) {
+    let japanese = speech_locale.map_or(ui_language == "ja", |locale| locale == "ja-JP");
+    if SPEECH_CPP_SUPPORTED && japanese {
+        ("speech-cpp", Some("haas-ja-v1.5"), "8bit")
+    } else {
+        ("faster-whisper", None, "4bit")
+    }
+}
+
+/// The backend of profiles saved before the field existed, not of new ones.
 fn default_asr_backend() -> String {
     "faster-whisper".into()
 }
@@ -501,8 +516,11 @@ fn default_automatic_gain() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
+        let ui_language = default_ui_language();
+        let (asr_backend, model_id, model_quantization) =
+            default_asr_for_language(&ui_language, None);
         Self {
-            ui_language: default_ui_language(),
+            ui_language,
             setup_complete: false,
             cloud_consents: Vec::new(),
             live_preview_enabled: None,
@@ -536,9 +554,9 @@ impl Default for Settings {
             input_gain_percent: default_input_gain_percent(),
             automatic_gain: default_automatic_gain(),
             quiet_mode: false,
-            model_id: None,
-            model_quantization: default_model_quantization(),
-            asr_backend: default_asr_backend(),
+            model_id: model_id.map(Into::into),
+            model_quantization: model_quantization.into(),
+            asr_backend: asr_backend.into(),
             asr_device: None,
             api_base_url: default_api_base_url(),
             api_key_env_var: default_api_key_env_var(),
@@ -861,6 +879,7 @@ mod tests {
         }"#;
         let settings: Settings = serde_json::from_str(stored).unwrap();
         assert_eq!(settings.asr_backend, "faster-whisper");
+        assert_eq!(settings.model_id, None);
         assert_eq!(settings.ui_language, "ja");
         assert_eq!(settings.model_quantization, "4bit");
         assert_eq!(settings.api_base_url, "https://api.openai.com/v1");
@@ -912,6 +931,39 @@ mod tests {
         assert!(!Settings::default().smart_dictate_edit);
         assert_eq!(settings.decision_model, "Cloudflare/clef-flash");
         assert_eq!(settings.decision_quantization, "4bit");
+    }
+
+    #[test]
+    fn default_asr_follows_the_speech_locale_then_the_ui_language() {
+        const WHISPER: (&str, Option<&str>, &str) = ("faster-whisper", None, "4bit");
+        let japanese = if SPEECH_CPP_SUPPORTED {
+            ("speech-cpp", Some("haas-ja-v1.5"), "8bit")
+        } else {
+            WHISPER
+        };
+        for (ui_language, speech_locale, expected) in [
+            ("ja", None, japanese),
+            ("ja", Some("ja-JP"), japanese),
+            ("en", Some("ja-JP"), japanese),
+            ("en", None, WHISPER),
+            ("en", Some("en-US"), WHISPER),
+            ("ja", Some("en-US"), WHISPER),
+        ] {
+            assert_eq!(
+                default_asr_for_language(ui_language, speech_locale),
+                expected,
+                "{ui_language} {speech_locale:?}"
+            );
+        }
+        let settings = Settings::default();
+        assert_eq!(
+            (
+                settings.asr_backend.as_str(),
+                settings.model_id.as_deref(),
+                settings.model_quantization.as_str()
+            ),
+            japanese
+        );
     }
 
     #[test]

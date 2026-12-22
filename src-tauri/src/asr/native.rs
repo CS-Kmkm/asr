@@ -17,11 +17,74 @@ use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 pub(super) mod artifacts;
 mod download;
-#[cfg(all(test, windows))]
+#[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests;
 
-const VERSION: &str = "0.10.1";
-const MODEL_ID: &str = "haas-ja-v1.0";
+const VERSION: &str = "0.20.0";
+const MODEL_ID: &str = "haas-ja-v1.5";
+/// ggml loads its Vulkan and CPU backends from DLLs beside the executable, so
+/// every file is verified before the worker starts.
+const RUNTIME_FILES: [(&str, &str); 14] = [
+    (
+        "speech.exe",
+        "2c8a1399d440f9d442f7177f0d5c8f7617f84362de9bcd2f684d16215706a7c9",
+    ),
+    (
+        "speech.dll",
+        "7a5fe06359b6e7e3c06aee60c57faa1ffa87f7cd5ad330f5a8b8df320d9543df",
+    ),
+    (
+        "ggml.dll",
+        "cdcb2607487b50c45b54e9568202cc1e1cd7adbfbe28c3ee8dd3d9ae32f44883",
+    ),
+    (
+        "ggml-base.dll",
+        "3329a7a8663d449446838387cd104c6080b6585fda2b99d6aa434f6dfd5d4c8a",
+    ),
+    (
+        "ggml-vulkan.dll",
+        "fa2a696e1e0683fff3b735e0e27f57632ff1dc9cf460968f3954afd1732bb4b0",
+    ),
+    (
+        "ggml-cpu-alderlake.dll",
+        "c9b178b9122a6b4d3ae3c1a8d558b9659f93ede8f483e937e77db4e008fb3f70",
+    ),
+    (
+        "ggml-cpu-cannonlake.dll",
+        "79bc5e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f70",
+    ),
+    (
+        "ggml-cpu-cascadelake.dll",
+        "18fb2b0806ffd894595b4e614ac8f4da28cbb1c97ea0b498a7da404a24035b4b",
+    ),
+    (
+        "ggml-cpu-haswell.dll",
+        "81a29e216edd88d2e8999473472ee2ea994000099a11a2ea3c62678630ebc6b3",
+    ),
+    (
+        "ggml-cpu-icelake.dll",
+        "8ee1f03110723876aaf8efe2ddc9029d9d008b1b60466bab565ea87ae2f09230",
+    ),
+    (
+        "ggml-cpu-sandybridge.dll",
+        "4fad157dcdc7e77a097987292120dcf2b8688a41d808ca3be9d3c3cdbcaaf483",
+    ),
+    (
+        "ggml-cpu-skylakex.dll",
+        "a6d3741f94e5321c4a59a3c7e22e91b801b9980aa8149868d1e2db685a759a30",
+    ),
+    (
+        "ggml-cpu-sse42.dll",
+        "e795bdbc6da423d031d4bebbb829502aba15782be3ffdac921210987569f74ea",
+    ),
+    (
+        "ggml-cpu-x64.dll",
+        "716613751e8eef9f1af0fd86f8ddac219e6a2c930ed7836651b9559cf4929935",
+    ),
+];
+/// Position of the model in `Speech::artifacts`, among the runtime files. The
+/// model download reads the same position.
+const MODEL_ARTIFACT: usize = 2;
 const MAX_WAV_BYTES: u64 = 48_000_044;
 const CHUNK_BYTES: usize = 8192;
 static BUNDLED_RUNTIME: OnceLock<PathBuf> = OnceLock::new();
@@ -37,8 +100,10 @@ pub(crate) fn register_bundled_runtime(resources: &Path) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Speech {
-    artifacts: [(PathBuf, &'static str); 3],
+    artifacts: Vec<(PathBuf, &'static str)>,
     device: &'static str,
+    /// Whether a failed Vulkan start may be retried once on the CPU.
+    cpu_fallback: bool,
     model_id: &'static str,
     model_size: u64,
     japanese_only: bool,
@@ -48,19 +113,51 @@ pub(crate) struct Speech {
     offline_only: bool,
 }
 
-pub(crate) fn command(settings: &crate::types::Settings) -> Option<WorkerCommand> {
-    if !cfg!(windows) || settings.asr_backend != "speech-cpp" {
+/// The device the native worker starts on, and whether a failed Vulkan start
+/// may fall back to the CPU. `None` selects the Python adapter.
+fn select_device(
+    choice: Option<&str>,
+    settings: &crate::types::Settings,
+) -> Option<(&'static str, bool)> {
+    // The local decision model of automatic voice mode is served by the Python
+    // worker only, so it also overrides a pinned device.
+    if settings.automatic_voice_mode {
         return None;
     }
-    let model_id = settings.model_id.as_deref().unwrap_or(MODEL_ID);
-    let device = match crate::environment::value_os("ASR_NATIVE_SPEECH_CPP")
+    match choice {
+        Some("0" | "off" | "python") => None,
+        Some("cpu") => Some(("CPU", false)),
+        Some("vulkan") => Some(("Vulkan0", false)),
+        _ if settings.asr_device == Some(crate::types::AsrDevice::Cpu) => Some(("CPU", false)),
+        _ => Some(("Vulkan0", true)),
+    }
+}
+
+/// The native worker is the default for pinned Q8_0 models on Windows x64.
+/// `ASR_NATIVE_SPEECH_CPP` pins its device or opts out to the Python adapter;
+/// automatic voice mode always uses the Python adapter.
+pub(crate) fn command(settings: &crate::types::Settings) -> Option<WorkerCommand> {
+    let choice = crate::environment::value_os("ASR_NATIVE_SPEECH_CPP");
+    command_for(
+        choice.as_deref().and_then(std::ffi::OsStr::to_str),
+        settings,
+    )
+}
+
+pub(crate) fn command_for(
+    choice: Option<&str>,
+    settings: &crate::types::Settings,
+) -> Option<WorkerCommand> {
+    if !crate::types::SPEECH_CPP_SUPPORTED || settings.asr_backend != "speech-cpp" {
+        return None;
+    }
+    let model_id = settings
+        .model_id
         .as_deref()
-        .and_then(std::ffi::OsStr::to_str)
-    {
-        Some("cpu") => "CPU",
-        Some("vulkan") => "Vulkan0",
-        _ => return None,
-    };
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(MODEL_ID);
+    let (device, cpu_fallback) = select_device(choice, settings)?;
     let home = crate::model_catalog::speech_cpp_home()?;
     let model = crate::model_catalog::pinned_model("speech-cpp", model_id)?;
     if model.weight_format.as_deref() != Some("Q8_0")
@@ -81,12 +178,16 @@ pub(crate) fn command(settings: &crate::types::Settings) -> Option<WorkerCommand
     let runtime = bundled_runtime
         .cloned()
         .unwrap_or_else(|| home.join(format!("runtime-{VERSION}")));
-    let executable = runtime.join("speech.exe");
     let weights = home
         .join(source.revision.as_deref()?)
         .join(source.file.as_deref()?);
+    let mut artifacts: Vec<_> = RUNTIME_FILES
+        .iter()
+        .map(|&(name, sha256)| (runtime.join(name), sha256))
+        .collect();
+    artifacts.insert(MODEL_ARTIFACT, (weights.clone(), source.sha256.as_deref()?));
     Some(WorkerCommand {
-        program: executable.clone(),
+        program: runtime.join("speech.exe"),
         args: vec![
             "worker".into(),
             weights.to_str()?.into(),
@@ -94,23 +195,14 @@ pub(crate) fn command(settings: &crate::types::Settings) -> Option<WorkerCommand
             device.into(),
         ],
         env: Vec::new(),
-        current_dir: Some(runtime.clone()),
+        current_dir: Some(runtime),
         quantization: Some(settings.model_quantization.clone()),
         provision: None,
         source_required: false,
         native: Some(Speech {
-            artifacts: [
-                (
-                    executable,
-                    "46f264e26fcaa60f433455c6c6092137c123af67fad956d67f250daf5ebaa893",
-                ),
-                (
-                    runtime.join("speech.dll"),
-                    "923fb0babff5596202ae92dc5b6423a23579ab461bc7cce8b35258107ee05662",
-                ),
-                (weights, source.sha256.as_deref()?),
-            ],
+            artifacts,
             device,
+            cpu_fallback,
             model_id,
             model_size,
             japanese_only,
@@ -279,6 +371,23 @@ impl Speech {
     }
 }
 
+/// The same worker on the CPU, when a failed Vulkan start may fall back.
+pub(super) fn cpu_fallback(command: &WorkerCommand) -> Option<WorkerCommand> {
+    let speech = command
+        .native
+        .as_ref()
+        .filter(|speech| speech.cpu_fallback)?;
+    let mut fallback = command.clone();
+    let device = fallback.args.iter().position(|arg| arg == "--device")? + 1;
+    *fallback.args.get_mut(device)? = "CPU".into();
+    fallback.native = Some(Speech {
+        device: "CPU",
+        cpu_fallback: false,
+        ..speech.clone()
+    });
+    Some(fallback)
+}
+
 pub(super) struct Protocol {
     speech: Speech,
     local: Option<Vec<u8>>,
@@ -328,14 +437,9 @@ impl Protocol {
             Some("health") => {
                 reply["health"] = health(self.loaded.then_some(self.speech.device));
             }
-            Some("load") if request["quantization"] == "8bit" => self.loaded = true,
-            Some("load") => {
-                reply = failure(
-                    id,
-                    "speech_cpp_unavailable",
-                    "The native speech.cpp model requires 8-bit weights",
-                )
-            }
+            // The pinned file fixes the weight format. Like the Python adapter,
+            // accept the load format a profile kept from another backend.
+            Some("load") => self.loaded = true,
             Some("transcribe") if self.loaded => {
                 let language =
                     request["language"]
@@ -561,7 +665,7 @@ async fn native_speech_transcribes_through_the_desktop_supervisor() {
         offline_only: online_resources.is_none(),
         ..Default::default()
     };
-    let command = command(&settings).expect("select the opt-in native route");
+    let command = command(&settings).expect("select the native route");
     let speech = command.native.as_ref().unwrap();
     if online_resources.is_some() {
         assert!(speech.uses_bundled_runtime());

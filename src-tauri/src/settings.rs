@@ -298,6 +298,7 @@ mod tests {
     fn automatic_voice_mode_rejects_asr_runtimes_that_cannot_share_its_worker() {
         let mut settings = Settings {
             automatic_voice_mode: true,
+            model_id: None,
             ..Settings::default()
         };
         assert!(validate(&settings).is_ok());
@@ -329,6 +330,7 @@ mod tests {
     fn runtime_adapter_settings_accept_only_pinned_models_and_their_languages() {
         let mut settings = Settings {
             asr_backend: "sherpa-onnx".into(),
+            model_id: None,
             ..Settings::default()
         };
         assert!(validate(&settings).is_ok());

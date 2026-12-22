@@ -4,7 +4,12 @@ use super::*;
 
 #[test]
 fn prepared_model_must_match_the_selected_model_and_quantization() {
-    let settings = Settings::default();
+    let settings = Settings {
+        asr_backend: "faster-whisper".into(),
+        model_id: None,
+        model_quantization: "4bit".into(),
+        ..Settings::default()
+    };
     let mut current = ModelStatus {
         model_id: model_identity(&settings).0,
         quantization: settings.model_quantization.clone(),

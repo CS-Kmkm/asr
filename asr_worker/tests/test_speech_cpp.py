@@ -55,8 +55,8 @@ class SpeechCppTests(IsolatedWorkerTestCase):
                     if variant != 'missing':
                         bundle.writestr('speech.exe', b'corrupt' if variant == 'bad-hash' else b'exe')
                 if variant == 'preexisting-partial':
-                    (home / 'runtime-0.10.1').mkdir()
-                    (home / 'runtime-0.10.1/speech.exe').write_bytes(b'partial')
+                    (home / 'runtime-0.20.0').mkdir()
+                    (home / 'runtime-0.20.0/speech.exe').write_bytes(b'partial')
                 (home / 'revision').mkdir()
                 (home / 'revision/model.gguf').write_bytes(b'gguf')
                 model = {'file': 'model.gguf', 'revision': 'revision', 'repo': 'example/model', 'sha256': hashlib.sha256(b'gguf').hexdigest()}
@@ -76,9 +76,9 @@ class SpeechCppTests(IsolatedWorkerTestCase):
                         with self.assertRaises((BackendError, KeyError)):
                             prepare(backend)
                         if variant == 'preexisting-partial':
-                            self.assertEqual((home / 'runtime-0.10.1/speech.exe').read_bytes(), b'partial')
+                            self.assertEqual((home / 'runtime-0.20.0/speech.exe').read_bytes(), b'partial')
                         else:
-                            self.assertFalse((home / 'runtime-0.10.1/speech.exe').exists())
+                            self.assertFalse((home / 'runtime-0.20.0/speech.exe').exists())
         with patch('asr_worker.speech_cpp.IS_WINDOWS', False):
             with self.assertRaises(BackendError):
                 prepare(SpeechCppBackend())
@@ -171,7 +171,7 @@ class SpeechCppTests(IsolatedWorkerTestCase):
         process.terminate.side_effect = lambda: setattr(process.poll, 'return_value', 0)
         client = MagicMock()
         client.get.return_value.json.return_value = {'data': models if models is not None else [
-            {'id': 'Haas-ja-v1.0', 'speech': {'task': 'recognition', 'device': 'Vulkan0', 'weight_type': 'Q8_0'}}]}
+            {'id': 'Haas-ja-v1.5', 'speech': {'task': 'recognition', 'device': 'Vulkan0', 'weight_type': 'Q8_0'}}]}
         with patch('asr_worker.speech_cpp.prepare', return_value=(Path('speech.exe'), Path('test.gguf'))), \
              patch('asr_worker.speech_cpp.subprocess.run', return_value=MagicMock(stdout=b'Vulkan0    gpu   NVIDIA GeForce RTX 3060, 12.9 GB\n')), \
              patch('asr_worker.speech_cpp.subprocess.Popen', return_value=process) as start, \
@@ -269,7 +269,7 @@ class SpeechCppTests(IsolatedWorkerTestCase):
                 self.assertNotIn(b'name="prompt"', captured[1])
 
     def test_fastconformer_models_stay_japanese_only(self):
-        for model_id in ['haas-ja-v1.0', 'parakeet-tdt_ctc-0.6b-ja']:
+        for model_id in ['haas-ja-v1.5', 'haas-ja-v1.0', 'parakeet-tdt_ctc-0.6b-ja']:
             with self.subTest(model=model_id):
                 backend, captured = self._running(model_id)
                 with self.assertRaises(BackendError) as caught:
@@ -310,11 +310,15 @@ class SharedCatalogTests(IsolatedWorkerTestCase):
         self.assertEqual(runtime['version'], speech_cpp.VERSION)
         self.assertEqual(runtime['archive'], speech_cpp.ARCHIVE)
         self.assertEqual(runtime['archiveSha256'], speech_cpp.ARCHIVE_SHA256)
+        self.assertEqual(runtime['files'], speech_cpp.RUNTIME_FILES)
+        self.assertEqual(len(speech_cpp.RUNTIME_FILES), 14)
         entries = {
             entry['modelId']: entry for entry in catalog['models']
             if entry['backend'] == 'speech-cpp' and entry['availability'] == 'available'
         }
         self.assertEqual(set(entries), set(speech_cpp.MODELS))
+        # The app loads the first entry when no model ID is configured.
+        self.assertEqual(next(iter(entries)), speech_cpp.DEFAULT_MODEL)
         for model_id, pinned in speech_cpp.MODELS.items():
             entry = entries[model_id]
             self.assertEqual(entry['source'], {

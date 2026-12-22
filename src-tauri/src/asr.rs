@@ -1000,6 +1000,37 @@ impl JsonlTranscriber {
         } else {
             None
         };
+        match self
+            .launch(command_spec, native_deadline, cancel, interrupt)
+            .await
+        {
+            // Without a usable Vulkan device the native worker exits or never
+            // reports readiness. The verified files also run on the CPU.
+            Err(error) if Self::repairable_start(&error) => {
+                let Some(fallback) = native::cpu_fallback(command_spec) else {
+                    return Err(error);
+                };
+                // Do not start a second process nobody waits for any more.
+                if cancel_requested(cancel) {
+                    return Err(AsrError::Cancelled);
+                }
+                if native_deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                    return Err(AsrError::Timeout);
+                }
+                self.launch(&fallback, native_deadline, cancel, interrupt)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn launch(
+        &self,
+        command_spec: &WorkerCommand,
+        native_deadline: Option<tokio::time::Instant>,
+        cancel: &mut Option<watch::Receiver<bool>>,
+        interrupt: &mut watch::Receiver<u64>,
+    ) -> Result<RunningWorker, AsrError> {
         // stderr carries the worker's internal_error details; persist it to the
         // rotating worker log when the app installed one.
         let mut command = worker_process_command(command_spec, crate::worker_log::is_installed());

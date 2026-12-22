@@ -605,10 +605,16 @@ fn repair_shortcut_lists(
 /// applies it. Likewise the autostart registration is left alone when
 /// `autoStart` was replaced. Every other default only changes behavior for
 /// this run, and the stored row is never rewritten with it.
+///
+/// The ASR fields match the serde defaults of a saved profile, not the
+/// backend a new profile starts with.
 fn fallback_settings() -> Settings {
     Settings {
         history_retention: HistoryRetention::Forever,
         setup_complete: true,
+        asr_backend: "faster-whisper".into(),
+        model_id: None,
+        model_quantization: "4bit".into(),
         ..Settings::default()
     }
 }
@@ -4354,6 +4360,7 @@ mod tests {
             store_raw_settings(&storage, raw);
             let (settings, repairs) = storage.get_settings_with_repairs().unwrap();
             assert_eq!(settings, fallback_settings(), "{raw}");
+            assert_eq!(settings.asr_backend, "faster-whisper");
             assert!(settings.setup_complete);
             assert!(settings.delete_audio_after_processing);
             assert!(repairs.contains("autoStart"));
@@ -4998,11 +5005,21 @@ mod tests {
     }
 
     #[test]
-    fn defaults_select_faster_whisper_backend() {
+    fn a_new_profile_selects_the_default_asr() {
         let storage = Storage::in_memory().unwrap();
+        let settings = storage.get_settings().unwrap();
+        let expected = if cfg!(windows) {
+            ("speech-cpp", Some("haas-ja-v1.5"), "8bit")
+        } else {
+            ("faster-whisper", None, "4bit")
+        };
         assert_eq!(
-            storage.get_settings().unwrap().asr_backend,
-            "faster-whisper"
+            (
+                settings.asr_backend.as_str(),
+                settings.model_id.as_deref(),
+                settings.model_quantization.as_str()
+            ),
+            expected
         );
     }
 

@@ -9,8 +9,12 @@ import json, sys
 if sys.argv[1] == "silent":
     sys.stdin.read()
     sys.exit(23)
-print(json.dumps({"type":"ready","protocol":4,"version":"0.10.1",
-    "model":{"task":"recognition","device":"CPU","weight_type":"Q8_0"}}), flush=True)
+device = sys.argv[sys.argv.index("--device") + 1]
+if sys.argv[1] == "no_vulkan" and device != "CPU":
+    print(json.dumps({"type":"fatal","error":{"code":"backend_unavailable"}}), flush=True)
+    sys.exit(1)
+print(json.dumps({"type":"ready","protocol":4,"version":"0.20.0",
+    "model":{"task":"recognition","device":device,"weight_type":"Q8_0"}}), flush=True)
 for line in sys.stdin:
     message = json.loads(line)
     if sys.argv[1] == "reject_upload" and message["type"] == "chunk":
@@ -27,7 +31,9 @@ sys.exit(23)
 fn fixture(root: &Path, mode: &str) -> WorkerCommand {
     let mut cmd =
         WorkerCommand::python(std::env::var_os("ASR_PYTHON").unwrap_or_else(|| "python".into()));
-    cmd.args = vec!["-u".into(), "-c".into(), PEER.into(), mode.into()];
+    cmd.args = ["-u", "-c", PEER, mode, "--device", "CPU"]
+        .map(Into::into)
+        .into();
     const EXPECTED: &str = "1eec943f3fbf69947176e7c711415ad88a08184169f72cd31dca0ab071e14939";
     let artifacts = ["speech.exe", "speech.dll", "model.gguf"].map(|name| {
         let path = root.join(name);
@@ -36,8 +42,9 @@ fn fixture(root: &Path, mode: &str) -> WorkerCommand {
     });
     cmd.quantization = Some("8bit".into());
     cmd.native = Some(Speech {
-        artifacts,
+        artifacts: artifacts.into(),
         device: "CPU",
+        cpu_fallback: false,
         model_id: MODEL_ID,
         model_size: 10,
         japanese_only: true,
@@ -47,6 +54,118 @@ fn fixture(root: &Path, mode: &str) -> WorkerCommand {
         offline_only: true,
     });
     cmd
+}
+
+fn vulkan_fixture(root: &Path, mode: &str, cpu_fallback: bool) -> WorkerCommand {
+    let mut cmd = fixture(root, mode);
+    *cmd.args.last_mut().unwrap() = "Vulkan0".into();
+    let speech = cmd.native.as_mut().unwrap();
+    speech.device = "Vulkan0";
+    speech.cpu_fallback = cpu_fallback;
+    cmd
+}
+
+fn haas_settings() -> crate::types::Settings {
+    crate::types::Settings {
+        asr_backend: "speech-cpp".into(),
+        model_id: Some(MODEL_ID.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn runtime_pins_match_the_catalog() {
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../../src/asr-model-catalog.json")).unwrap();
+    let runtime = &catalog["runtimes"]["speech-cpp"];
+    assert_eq!(runtime["version"], VERSION);
+    let files: serde_json::Map<_, _> = RUNTIME_FILES
+        .iter()
+        .map(|&(name, sha256)| (name.to_owned(), json!(sha256)))
+        .collect();
+    assert_eq!(files.len(), 14);
+    assert_eq!(runtime["files"], Value::Object(files));
+}
+
+#[test]
+fn native_is_the_default_and_verifies_every_pinned_file() {
+    let command = command_for(None, &haas_settings()).unwrap();
+    assert_eq!(command.args[0], "worker");
+    assert_eq!(command.args[2..], ["--device", "Vulkan0"]);
+    let speech = command.native.unwrap();
+    assert!(speech.cpu_fallback);
+    assert_eq!(speech.artifacts.len(), RUNTIME_FILES.len() + 1);
+    let (weights, sha256) = &speech.artifacts[MODEL_ARTIFACT];
+    assert!(weights.ends_with("Haas-629M-ja-v1.5-Q8_0.gguf"));
+    assert_eq!(
+        *sha256,
+        "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b"
+    );
+    assert_eq!(speech.model_size, 683_840_800);
+    for (name, sha256) in RUNTIME_FILES {
+        assert!(speech
+            .artifacts
+            .iter()
+            .any(|(path, expected)| path.ends_with(name) && *expected == sha256));
+    }
+}
+
+#[test]
+fn environment_choice_pins_the_device_or_opts_out() {
+    use crate::types::AsrDevice;
+
+    let mut settings = haas_settings();
+    for choice in ["0", "off", "python"] {
+        assert!(command_for(Some(choice), &settings).is_none(), "{choice}");
+    }
+    assert_eq!(select_device(None, &settings), Some(("Vulkan0", true)));
+    settings.asr_device = Some(AsrDevice::Cuda);
+    assert_eq!(select_device(None, &settings), Some(("Vulkan0", true)));
+    settings.asr_device = Some(AsrDevice::Cpu);
+    assert_eq!(select_device(None, &settings), Some(("CPU", false)));
+    assert_eq!(
+        select_device(Some("vulkan"), &settings),
+        Some(("Vulkan0", false))
+    );
+    settings.asr_device = None;
+    settings.automatic_voice_mode = true;
+    for choice in [None, Some("cpu"), Some("vulkan"), Some("0")] {
+        assert_eq!(select_device(choice, &settings), None, "{choice:?}");
+        assert!(command_for(choice, &settings).is_none(), "{choice:?}");
+    }
+
+    settings = haas_settings();
+    settings.asr_backend = "faster-whisper".into();
+    assert!(command_for(Some("cpu"), &settings).is_none());
+}
+
+#[tokio::test]
+async fn failed_vulkan_start_falls_back_to_the_cpu_only_when_allowed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = vulkan_fixture(root.path(), "no_vulkan", true);
+    // The load format of a profile saved for another backend is accepted.
+    command.quantization = Some("4bit".into());
+    let client = JsonlTranscriber::new(command, BOUND, BOUND);
+    client.load("4bit").await.unwrap();
+    let health = client.health().await.unwrap();
+    assert!(health.loaded);
+    assert_eq!(health.device.as_deref(), Some("cpu"));
+    client.shutdown().await.unwrap();
+
+    let command = vulkan_fixture(root.path(), "no_vulkan", false);
+    let pinned = JsonlTranscriber::new(command, BOUND, BOUND);
+    assert!(matches!(
+        pinned.load("8bit").await,
+        Err(AsrError::Protocol(_))
+    ));
+
+    let working = JsonlTranscriber::new(vulkan_fixture(root.path(), "ready", true), BOUND, BOUND);
+    working.load("8bit").await.unwrap();
+    assert_ne!(
+        working.health().await.unwrap().device.as_deref(),
+        Some("cpu")
+    );
+    working.shutdown().await.unwrap();
 }
 
 fn wav(root: &Path, pcm_bytes: u32) -> PathBuf {
