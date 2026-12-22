@@ -3130,6 +3130,20 @@ pub(crate) async fn update_settings(
 
 /// Settings that require a new worker command (`reconfigure` kills the worker).
 fn worker_configuration_changed(previous: &Settings, next: &Settings) -> bool {
+    worker_configuration_changed_with(previous, next, worker_command_for_settings)
+}
+
+fn worker_configuration_changed_with(
+    previous: &Settings,
+    next: &Settings,
+    speech_cpp_command: impl Fn(&Settings) -> asr::WorkerCommand,
+) -> bool {
+    // Several settings and the environment together select the native
+    // speech.cpp device or its Python adapter, so only the resulting command
+    // tells whether the worker changes.
+    if previous.asr_backend == "speech-cpp" && next.asr_backend == "speech-cpp" {
+        return speech_cpp_command(previous) != speech_cpp_command(next);
+    }
     worker_command_inputs(previous) != worker_command_inputs(next)
         || crate::worker_device_policy(previous) != crate::worker_device_policy(next)
         || previous.model_quantization != next.model_quantization

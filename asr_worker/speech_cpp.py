@@ -21,13 +21,27 @@ from typing import Any
 
 from .backends import BackendError, OpenAICompatibleBackend, ProgressReporting
 
-VERSION = "0.10.1"
+VERSION = "0.20.0"
 IS_WINDOWS = os.name == "nt"
-ARCHIVE = "speech-0.10.1-windows-x64-vulkan.zip"
-ARCHIVE_SHA256 = "a8fe0e4b4f463c460e7ace9d38c363bec08b254cac5a7f764b7967af35d4fa1a"
+ARCHIVE = "speech-0.20.0-windows-x64-vulkan.zip"
+ARCHIVE_SHA256 = "cf375bfb105aa46ec982c041cd03826d7ff8aff98e31d2cc5cb103bafa3f30c2"
+# ggml loads its Vulkan and CPU backends from DLLs beside the executable, so
+# every one of them is installed and verified.
 RUNTIME_FILES = {
-    "speech.exe": "46f264e26fcaa60f433455c6c6092137c123af67fad956d67f250daf5ebaa893",
-    "speech.dll": "923fb0babff5596202ae92dc5b6423a23579ab461bc7cce8b35258107ee05662",
+    "speech.exe": "2c8a1399d440f9d442f7177f0d5c8f7617f84362de9bcd2f684d16215706a7c9",
+    "speech.dll": "7a5fe06359b6e7e3c06aee60c57faa1ffa87f7cd5ad330f5a8b8df320d9543df",
+    "ggml.dll": "cdcb2607487b50c45b54e9568202cc1e1cd7adbfbe28c3ee8dd3d9ae32f44883",
+    "ggml-base.dll": "3329a7a8663d449446838387cd104c6080b6585fda2b99d6aa434f6dfd5d4c8a",
+    "ggml-vulkan.dll": "fa2a696e1e0683fff3b735e0e27f57632ff1dc9cf460968f3954afd1732bb4b0",
+    "ggml-cpu-alderlake.dll": "c9b178b9122a6b4d3ae3c1a8d558b9659f93ede8f483e937e77db4e008fb3f70",
+    "ggml-cpu-cannonlake.dll": "79bc5e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f70",
+    "ggml-cpu-cascadelake.dll": "18fb2b0806ffd894595b4e614ac8f4da28cbb1c97ea0b498a7da404a24035b4b",
+    "ggml-cpu-haswell.dll": "81a29e216edd88d2e8999473472ee2ea994000099a11a2ea3c62678630ebc6b3",
+    "ggml-cpu-icelake.dll": "8ee1f03110723876aaf8efe2ddc9029d9d008b1b60466bab565ea87ae2f09230",
+    "ggml-cpu-sandybridge.dll": "4fad157dcdc7e77a097987292120dcf2b8688a41d808ca3be9d3c3cdbcaaf483",
+    "ggml-cpu-skylakex.dll": "a6d3741f94e5321c4a59a3c7e22e91b801b9980aa8149868d1e2db685a759a30",
+    "ggml-cpu-sse42.dll": "e795bdbc6da423d031d4bebbb829502aba15782be3ffdac921210987569f74ea",
+    "ggml-cpu-x64.dll": "716613751e8eef9f1af0fd86f8ddac219e6a2c930ed7836651b9559cf4929935",
 }
 # Revision and digest are the converted artifact's identity, not the upstream
 # checkpoint's identity (the GGUF weight layout is speech.cpp-specific).
@@ -41,8 +55,16 @@ RUNTIME_FILES = {
 #                    applied after recognition only.
 # FastConformer Q8_0 uses a GPU encoder and a CPU greedy decoder. Qwen3-ASR
 # (an audio encoder plus a Qwen3 LLM decoder) needs speech.cpp >= 0.7.0 for
-# Q8_0; the pinned 0.10.1 runtime serves it.
+# Q8_0; the pinned 0.20.0 runtime serves it.
 MODELS = {
+    "haas-ja-v1.5": {
+        "repo": "sakasegawa/Haas-ja-v1.5-GGUF",
+        "revision": "ddee7137f2df76c246607664c136d2a29aba30a2",
+        "file": "Haas-629M-ja-v1.5-Q8_0.gguf",
+        "sha256": "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b",
+        "license": "Apache-2.0", "size": 683840800,
+        "weight_type": "Q8_0", "japanese_only": True, "prompt": False,
+    },
     "haas-ja-v1.0": {
         "repo": "sakasegawa/Haas-ja-v1.0-GGUF",
         "revision": "6b965d5007ba780585de51549d57a8c1c0d67c7e",
@@ -77,7 +99,7 @@ MODELS = {
         "weight_type": "Q8_0", "japanese_only": False, "prompt": True,
     },
 }
-DEFAULT_MODEL = "haas-ja-v1.0"
+DEFAULT_MODEL = "haas-ja-v1.5"
 
 
 def server_environment() -> dict[str, str]:
@@ -257,7 +279,7 @@ def prepare(backend: Any, *, model_only: bool = False,
             archive = home / ARCHIVE
             acquire(f"https://github.com/nyosegawa/speech.cpp/releases/download/v{VERSION}/{ARCHIVE}", archive, ARCHIVE_SHA256, backend)
             runtime.mkdir(parents=True, exist_ok=True)
-            # Extract only the two known, independently hashed executables. Never
+            # Extract only the known, independently hashed runtime files. Never
             # use extractall, and never replace a preexisting runtime file.
             with zipfile.ZipFile(archive) as bundle:
                 for name, expected in RUNTIME_FILES.items():

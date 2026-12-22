@@ -359,7 +359,7 @@ mod tests {
             assert!(!is_pinned_backend(backend), "{backend}");
             assert_eq!(default_pinned_model(backend), None);
         }
-        assert_eq!(default_pinned_model("speech-cpp"), Some("haas-ja-v1.0"));
+        assert_eq!(default_pinned_model("speech-cpp"), Some("haas-ja-v1.5"));
         assert_eq!(
             default_pinned_model("sherpa-onnx"),
             Some("reazonspeech-k2-v2")
@@ -402,12 +402,14 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "haas-ja-v1.5",
                 "haas-ja-v1.0",
                 "parakeet-tdt_ctc-0.6b-ja",
                 "qwen3-asr-0.6b",
                 "qwen3-asr-1.7b"
             ]
         );
+        assert!(is_speech_cpp_model("haas-ja-v1.5"));
         assert!(is_speech_cpp_model("haas-ja-v1.0"));
         assert!(!is_speech_cpp_model("large-v3-turbo"));
         assert!(!is_speech_cpp_model("planned:qwen3-asr-0.6b"));
@@ -481,7 +483,7 @@ mod tests {
         std::fs::write(&path, b"weights").unwrap();
         let staging = folder.join(".download-1-abcdefgh");
         std::fs::write(&staging, b"partial").unwrap();
-        let runtime = home.path().join("runtime-0.10.1");
+        let runtime = home.path().join("runtime-0.20.0");
         std::fs::create_dir_all(&runtime).unwrap();
         std::fs::write(runtime.join("speech.exe"), b"exe").unwrap();
 

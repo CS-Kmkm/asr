@@ -109,8 +109,19 @@ test("Japanese model guidance follows the pending choice and scopes measured cla
   expect(screen.getByText(/Multilingual\. Qwen accepts dictionary words during recognition\./)).toBeTruthy();
 });
 
+test("Haas v1.5 is the default Japanese model and claims no measurement", () => {
+  expect(modelCatalog.models.find((entry) => entry.backend === "speech-cpp")).toMatchObject({ modelId: "haas-ja-v1.5", weightFormat: "Q8_0", license: "Apache-2.0", memory: null });
+  renderPage({ asrBackend: "speech-cpp", modelId: "haas-ja-v1.5" });
+  expect(screen.getByRole("option", { name: "Haas v1.5 (Vulkan)" })).toBeTruthy();
+  expect(screen.getByText(/Vulkan encoder and CPU decoder; Q8_0/)).toBeTruthy();
+  expect(screen.queryByText(/12-clip CPU comparison/)).toBeNull();
+  const facts = details();
+  expect(facts.getByText("sakasegawa/Haas-ja-v1.5-GGUF")).toBeTruthy();
+  expect(facts.queryByText(/MiB/)).toBeNull();
+});
+
 test.each([
-  ["loading", "Model being loaded: attempted-model"],
+  ["loading","Model being loaded: attempted-model"],
   ["error", "Model that failed to load: attempted-model"],
   ["not_loaded", null],
 ] as const)("does not present a %s model as running", (state, label) => {

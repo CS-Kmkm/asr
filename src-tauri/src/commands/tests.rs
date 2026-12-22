@@ -2361,9 +2361,19 @@ fn disabling_routing_cancels_preparation_and_can_be_retried_after_recovery() {
         .is_some());
 }
 
+/// A new profile may start on another backend.
+fn whisper_settings() -> Settings {
+    Settings {
+        asr_backend: "faster-whisper".into(),
+        model_id: None,
+        model_quantization: "4bit".into(),
+        ..Settings::default()
+    }
+}
+
 #[test]
 fn decision_settings_never_restart_the_speech_worker() {
-    let previous = Settings::default();
+    let previous = whisper_settings();
     let mut next = previous.clone();
     next.automatic_voice_mode = true;
     next.decision_model = "Cloudflare/clef".into();
@@ -2371,6 +2381,93 @@ fn decision_settings_never_restart_the_speech_worker() {
     assert!(!worker_configuration_changed(&previous, &next));
     assert!(speech_model_changed(&previous, &next));
     assert!(reject_model_change_while_busy(&previous, &next, PipelinePhase::Recording).is_err());
+}
+
+fn speech_cpp_settings() -> Settings {
+    Settings {
+        asr_backend: "speech-cpp".into(),
+        model_id: Some("haas-ja-v1.5".into()),
+        model_quantization: "8bit".into(),
+        ..Settings::default()
+    }
+}
+
+/// `worker_configuration_changed` under an explicit `ASR_NATIVE_SPEECH_CPP`,
+/// independent of the environment the tests run in.
+fn speech_cpp_worker_changed(choice: Option<&str>, previous: &Settings, next: &Settings) -> bool {
+    worker_configuration_changed_with(previous, next, |settings| {
+        asr::native::command_for(choice, settings)
+            .unwrap_or_else(|| crate::python_worker_command(settings, None))
+    })
+}
+
+#[test]
+fn automatic_voice_mode_switches_speech_cpp_between_native_and_python() {
+    let native = speech_cpp_settings();
+    let mut decision = native.clone();
+    decision.decision_model = "Cloudflare/clef".into();
+    decision.decision_quantization = "8bit".into();
+    let mut python = native.clone();
+    python.automatic_voice_mode = true;
+    for choice in [None, Some("cpu"), Some("vulkan")] {
+        assert!(!speech_cpp_worker_changed(choice, &native, &decision));
+        for (previous, next) in [(&native, &python), (&python, &native)] {
+            assert_eq!(
+                speech_cpp_worker_changed(choice, previous, next),
+                types::SPEECH_CPP_SUPPORTED,
+                "{choice:?}"
+            );
+            assert!(speech_model_changed(previous, next));
+        }
+    }
+}
+
+#[test]
+fn speech_cpp_settings_that_keep_the_command_keep_the_loaded_worker() {
+    let with_device = |asr_device| Settings {
+        asr_device,
+        ..speech_cpp_settings()
+    };
+    let automatic = with_device(None);
+    let cpu = with_device(Some(types::AsrDevice::Cpu));
+    // `update_settings` resets the model status only for a changed worker.
+    for device in [types::AsrDevice::Auto, types::AsrDevice::Cuda] {
+        let same = with_device(Some(device));
+        for (previous, next) in [(&automatic, &same), (&same, &automatic)] {
+            assert!(!speech_cpp_worker_changed(None, previous, next));
+            assert!(!worker_configuration_changed(previous, next));
+            assert!(!speech_model_changed(previous, next));
+        }
+    }
+    assert_eq!(
+        speech_cpp_worker_changed(None, &automatic, &cpu),
+        types::SPEECH_CPP_SUPPORTED
+    );
+    let mut quantization = automatic.clone();
+    quantization.model_quantization = "4bit".into();
+    let mut model = automatic.clone();
+    model.model_id = Some("custom/model".into());
+    let mut offline = automatic.clone();
+    offline.offline_only = !automatic.offline_only;
+    for choice in [None, Some("0")] {
+        for next in [&quantization, &model, &offline] {
+            assert!(speech_cpp_worker_changed(choice, &automatic, next));
+        }
+    }
+
+    // The Python adapter stays in use, so `update_settings` keeps the worker
+    // and takes its `unload_decision` branch.
+    let mut voice_mode = automatic.clone();
+    voice_mode.automatic_voice_mode = true;
+    for choice in ["0", "off", "python"] {
+        assert!(!speech_cpp_worker_changed(
+            Some(choice),
+            &voice_mode,
+            &automatic
+        ));
+        assert!(!speech_cpp_worker_changed(Some(choice), &automatic, &cpu));
+    }
+    assert!(decision_configuration_changed(&voice_mode, &automatic));
 }
 
 #[test]
@@ -2519,8 +2616,7 @@ fn model_changes_wait_for_an_idle_pipeline() {
 
 #[test]
 fn only_a_different_worker_command_counts_as_a_worker_change() {
-    let local = Settings::default();
-    assert_ne!(local.asr_backend, "openai-compatible");
+    let local = whisper_settings();
     let mut api = local.clone();
     api.asr_backend = "openai-compatible".into();
     let changed = |edit: fn(&mut Settings), from: &Settings| {
@@ -2577,7 +2673,7 @@ fn only_a_different_worker_command_counts_as_a_worker_change() {
 
 #[test]
 fn device_policy_changes_invalidate_loaded_workers_and_wait_for_idle() {
-    let previous = Settings::default();
+    let previous = whisper_settings();
     let mut next = previous.clone();
     next.asr_device = Some(types::AsrDevice::Cpu);
     assert!(worker_configuration_changed(&previous, &next));

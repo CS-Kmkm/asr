@@ -89,7 +89,7 @@ pub(crate) fn model_identity(settings: &Settings) -> (Option<String>, String) {
         "speech-cpp" => {
             let id = custom_model
                 .or_else(|| model_catalog::default_pinned_model("speech-cpp"))
-                .unwrap_or("haas-ja-v1.0");
+                .unwrap_or("haas-ja-v1.5");
             let pinned = model_catalog::pinned_model("speech-cpp", id);
             let weights = pinned
                 .and_then(|model| model.weight_format.as_deref())
@@ -916,9 +916,19 @@ mod model_configuration_tests {
         );
     }
 
+    /// A new profile may start on another backend.
+    fn whisper_settings() -> Settings {
+        Settings {
+            asr_backend: "faster-whisper".into(),
+            model_id: None,
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn custom_model_is_reflected_in_identity_and_worker_environment() {
         let settings = Settings {
+            asr_backend: "faster-whisper".into(),
             model_id: Some("openai/whisper-custom".into()),
             ..Settings::default()
         };
@@ -999,20 +1009,20 @@ mod model_configuration_tests {
             Some(temp.path().join("installed"))
         );
 
-        let command = worker_command_for_settings(&Settings::default());
+        let command = worker_command_for_settings(&whisper_settings());
         assert!(command.current_dir.is_some());
         assert_ne!(command.current_dir, std::env::current_dir().ok());
     }
 
     #[test]
     fn default_model_does_not_override_worker_environment() {
-        let command = worker_command_for_settings(&Settings::default());
+        let command = worker_command_for_settings(&whisper_settings());
         assert!(!command.env.iter().any(|(key, _)| key == "ASR_MODEL_ID"));
     }
 
     #[test]
     fn device_override_only_reaches_faster_whisper_and_none_preserves_environment() {
-        let mut settings = Settings::default();
+        let mut settings = whisper_settings();
         assert!(!worker_command_for_settings(&settings)
             .env
             .iter()

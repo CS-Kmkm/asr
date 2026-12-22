@@ -324,6 +324,9 @@ fn settings() -> Settings {
     Settings {
         incremental_final_asr: true,
         speech_locale: Some("ja-JP".into()),
+        asr_backend: "faster-whisper".into(),
+        model_id: None,
+        model_quantization: "4bit".into(),
         ..Settings::default()
     }
 }

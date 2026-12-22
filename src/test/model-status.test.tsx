@@ -33,6 +33,7 @@ test("unsupported platforms cannot select or load Japanese models", () => {
   render(<I18nProvider language="en"><ModelsPage settings={{ ...defaultSettings, asrBackend: "speech-cpp" }} gpu={{ ...supportedJapaneseGpu, speechCppSupported: false }}
     asrBackendOptions={[{ value: "speech-cpp", label: "Japanese models (Vulkan)" }]}
     modelLoading={false} onConfigureModel={vi.fn()} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
+  expect((screen.getByRole("option", { name: "Haas v1.5 (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByRole("option", { name: "Haas (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByRole("option", { name: "Parakeet TDT-CTC 0.6B (Vulkan)" }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByRole("button", { name: "Load Model" }) as HTMLButtonElement).disabled).toBe(true);
@@ -60,9 +61,9 @@ test("legacy unknown Japanese model IDs normalize to the pinned default on expli
   render(<I18nProvider language="en"><ModelsPage settings={{ ...defaultSettings, asrBackend: "speech-cpp", modelId: "stale-whisper-id" }} gpu={supportedJapaneseGpu}
     asrBackendOptions={[{ value: "speech-cpp", label: "Japanese models (Vulkan)" }]}
     modelLoading={false} onConfigureModel={configure} onSaveCustomModel={async () => true} onDiagnoseGpu={vi.fn()} /></I18nProvider>);
-  expect((screen.getByRole("combobox", { name: "Speech recognition model" }) as HTMLSelectElement).value).toBe("catalog:speech-cpp:haas-ja-v1.0");
+  expect((screen.getByRole("combobox", { name: "Speech recognition model" }) as HTMLSelectElement).value).toBe("catalog:speech-cpp:haas-ja-v1.5");
   fireEvent.click(screen.getByRole("button", { name: "Load Model" }));
-  expect(configure.mock.calls[0][0].modelId).toBe("haas-ja-v1.0");
+  expect(configure.mock.calls[0][0].modelId).toBe("haas-ja-v1.5");
 });
 
 test("pinned Japanese backend cannot save arbitrary speech.cpp model IDs", () => {

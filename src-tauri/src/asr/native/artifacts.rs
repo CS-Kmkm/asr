@@ -1,4 +1,4 @@
-use super::{worker_error, AsrError, Speech};
+use super::{worker_error, AsrError, Speech, MODEL_ARTIFACT};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,7 +62,7 @@ impl Speech {
             let canonical = match canonical {
                 Ok(path) => path,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if index != 2 && self.bundled_runtime {
+                    if index != MODEL_ARTIFACT && self.bundled_runtime {
                         return Err(invalid("The installed speech.cpp runtime is incomplete"));
                     }
                     complete = false;
@@ -77,7 +77,7 @@ impl Speech {
             let cancelled = cancellation.0.clone();
             let receipts = receipts.clone();
             let expected = *expected;
-            let model_size = (index == 2).then_some(self.model_size);
+            let model_size = (index == MODEL_ARTIFACT).then_some(self.model_size);
             blocking(move || {
                 let check = || check_active(&cancelled, deadline);
                 check()?;

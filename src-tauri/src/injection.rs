@@ -864,23 +864,17 @@ impl<B: Backend> Backend for PinnedField<'_, B> {
     ) -> Result<bool, InjectionError> {
         self.inner.clipboard_restore(snapshot, expected)
     }
-    fn paste(
-        &self,
-        target: &TargetWindow,
-        policy: SafetyPolicy,
-        sequence: u32,
-    ) -> Result<bool, InjectionError> {
+    fn paste(&self, target: &TargetWindow, sequence: u32) -> Result<bool, InjectionError> {
         // The last check before the paste is sent; afterwards the pin ends.
         if self.same_field(target).is_err() {
             return Ok(false);
         }
         self.pasted.set(true);
-        self.inner.paste(target, policy, sequence)
+        self.inner.paste(target, sequence)
     }
     fn paste_with_receipt(
         &self,
         target: &TargetWindow,
-        policy: SafetyPolicy,
         sequence: u32,
         receipt: Option<&dyn TerminalReceipt>,
     ) -> Result<bool, InjectionError> {
@@ -888,8 +882,7 @@ impl<B: Backend> Backend for PinnedField<'_, B> {
             return Ok(false);
         }
         self.pasted.set(true);
-        self.inner
-            .paste_with_receipt(target, policy, sequence, receipt)
+        self.inner.paste_with_receipt(target, sequence, receipt)
     }
     fn delete_selection(&self, target: &TargetWindow) -> Result<bool, InjectionError> {
         self.same_field(target)?;
@@ -903,8 +896,8 @@ impl<B: Backend> Backend for PinnedField<'_, B> {
         self.same_field(target)?;
         self.inner.collapse_selection(target, expected)
     }
-    fn wait_for_target(&self) {
-        self.inner.wait_for_target()
+    fn wait_for_target(&self, attempt: usize) {
+        self.inner.wait_for_target(attempt)
     }
     fn clipboard_not_restored(&self) {
         self.inner.clipboard_not_restored()
@@ -922,10 +915,6 @@ enum SafetyPolicy {
 impl SafetyPolicy {
     fn permits_ime(self, active: Option<bool>) -> bool {
         active == Some(false) || self == Self::Additive && active.is_none()
-    }
-
-    fn permits_selection<B: Backend>(self, backend: &B, target: &TargetWindow) -> bool {
-        self != Self::FinalAdditive || backend.selection_is_empty(target).is_ok_and(|empty| empty)
     }
 }
 
@@ -962,6 +951,46 @@ fn direct_dispatch_distinguishes_zero_full_and_partial_queueing() {
         DirectDispatch::from_queued_inputs(1, 4),
         DirectDispatch::Ambiguous
     );
+}
+
+/// Delay before the `attempt`th repeated poll of a target, counted from 1.
+/// Most targets apply an edit within milliseconds, so the first polls are
+/// short; slow targets settle at one poll per 20 ms.
+#[cfg(any(windows, test))]
+fn poll_backoff(attempt: usize) -> std::time::Duration {
+    std::time::Duration::from_millis(match attempt {
+        0 | 1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        _ => 20,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn poll_backoff_grows_to_a_steady_interval() {
+    let delays: Vec<_> = (1..=7)
+        .map(|attempt| poll_backoff(attempt).as_millis())
+        .collect();
+    assert_eq!(delays, [2, 4, 8, 16, 20, 20, 20]);
+    assert_eq!(poll_backoff(usize::MAX).as_millis(), 20);
+}
+
+/// `ASR_NATIVE_EDIT_INSERT=0` opts out of direct insertion into classic EDIT
+/// controls. Any other value, or none, leaves it on.
+#[cfg(any(windows, test))]
+fn native_edit_insert_enabled(setting: Option<&str>) -> bool {
+    setting != Some("0")
+}
+
+#[cfg(test)]
+#[test]
+fn native_edit_insert_is_on_unless_explicitly_disabled() {
+    for setting in [None, Some("1"), Some(""), Some("false")] {
+        assert!(native_edit_insert_enabled(setting), "{setting:?}");
+    }
+    assert!(!native_edit_insert_enabled(Some("0")));
 }
 
 trait Backend {
@@ -1029,20 +1058,20 @@ trait Backend {
     /// Returns true if the paste key's key-down was queued, including by a
     /// partial SendInput; a modifier alone does not paste.
     /// Errors must occur before any input is queued.
-    fn paste(
-        &self,
-        target: &TargetWindow,
-        policy: SafetyPolicy,
-        sequence: u32,
-    ) -> Result<bool, InjectionError>;
+    ///
+    /// The caller must run the full before-paste guard immediately before
+    /// this, after its clipboard write: only that guard inspects the IME and
+    /// the selection. This repeats just the target, modifier and clipboard
+    /// checks right before sending.
+    fn paste(&self, target: &TargetWindow, sequence: u32) -> Result<bool, InjectionError>;
+    /// `paste` for a payload tracked by a receipt, under the same contract.
     fn paste_with_receipt(
         &self,
         target: &TargetWindow,
-        policy: SafetyPolicy,
         sequence: u32,
         _receipt: Option<&dyn TerminalReceipt>,
     ) -> Result<bool, InjectionError> {
-        self.paste(target, policy, sequence)
+        self.paste(target, sequence)
     }
     /// Returns true if any input was queued, including a partial SendInput.
     fn delete_selection(&self, target: &TargetWindow) -> Result<bool, InjectionError>;
@@ -1053,7 +1082,8 @@ trait Backend {
         target: &TargetWindow,
         expected: &TargetText,
     ) -> Result<bool, InjectionError>;
-    fn wait_for_target(&self);
+    /// Waits before the `attempt`th repeated poll of the target, from 1.
+    fn wait_for_target(&self, attempt: usize);
     /// Records that, with Restore clipboard on, an attempt left this app's
     /// text in place of the user's clipboard.
     fn clipboard_not_restored(&self);
@@ -1275,13 +1305,8 @@ pub(crate) mod test_backend {
                 still_allowed
             ))
         }
-        fn paste(
-            &self,
-            target: &TargetWindow,
-            policy: SafetyPolicy,
-            sequence: u32,
-        ) -> Result<bool, InjectionError> {
-            delegate!(self, |b| b.paste(target, policy, sequence))
+        fn paste(&self, target: &TargetWindow, sequence: u32) -> Result<bool, InjectionError> {
+            delegate!(self, |b| b.paste(target, sequence))
         }
         fn delete_selection(&self, target: &TargetWindow) -> Result<bool, InjectionError> {
             delegate!(self, |b| b.delete_selection(target))
@@ -1293,8 +1318,8 @@ pub(crate) mod test_backend {
         ) -> Result<bool, InjectionError> {
             delegate!(self, |b| b.collapse_selection(target, expected))
         }
-        fn wait_for_target(&self) {
-            delegate!(self, |b| b.wait_for_target())
+        fn wait_for_target(&self, attempt: usize) {
+            delegate!(self, |b| b.wait_for_target(attempt))
         }
         fn clipboard_not_restored(&self) {
             delegate!(self, |b| b.clipboard_not_restored())
@@ -1361,7 +1386,7 @@ impl Backend for PlatformBackend {
     ) -> Result<bool, InjectionError> {
         Err(InjectionError::UnsupportedPlatform)
     }
-    fn paste(&self, _: &TargetWindow, _: SafetyPolicy, _: u32) -> Result<bool, InjectionError> {
+    fn paste(&self, _: &TargetWindow, _: u32) -> Result<bool, InjectionError> {
         Err(InjectionError::UnsupportedPlatform)
     }
     fn delete_selection(&self, _: &TargetWindow) -> Result<bool, InjectionError> {
@@ -1370,7 +1395,7 @@ impl Backend for PlatformBackend {
     fn collapse_selection(&self, _: &TargetWindow, _: &TargetText) -> Result<bool, InjectionError> {
         Err(InjectionError::UnsupportedPlatform)
     }
-    fn wait_for_target(&self) {}
+    fn wait_for_target(&self, _: usize) {}
     fn clipboard_not_restored(&self) {
         self.unrestored.record();
     }
@@ -1382,13 +1407,13 @@ use windows_backend::PlatformBackend;
 #[cfg(target_os = "windows")]
 mod windows_backend {
     use super::{
-        accessibility, clipboard, keys, target, Backend, ClipboardExclusion, ClipboardStamp,
-        ClipboardWrite, DirectDispatch, InjectionError, SafetyPolicy, TargetText, TargetWindow,
-        TerminalReceipt, TextProbe, UnrestoredClipboard, WriteError, INJECTION_MARKER,
+        accessibility, clipboard, keys, native_edit_insert_enabled, poll_backoff, target, Backend,
+        ClipboardExclusion, ClipboardStamp, ClipboardWrite, DirectDispatch, InjectionError,
+        TargetText, TargetWindow, TerminalReceipt, TextProbe, UnrestoredClipboard, WriteError,
+        INJECTION_MARKER,
     };
     use std::mem::{size_of, zeroed};
     use std::thread;
-    use std::time::Duration;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
     use windows::Win32::Security::{
@@ -1704,10 +1729,11 @@ mod windows_backend {
                     return result;
                 }
             }
-            // Restrict this opt-in transport to classic Unicode EDIT fields
+            // Restrict this default transport to classic Unicode EDIT fields
             // and a single-line, additive caret insertion. Rich editors,
             // selection replacements and multiline conversion use paste.
-            if crate::environment::value("ASR_NATIVE_EDIT_INSERT").as_deref() != Some("1")
+            let setting = crate::environment::value("ASR_NATIVE_EDIT_INSERT");
+            if !native_edit_insert_enabled(setting.as_deref())
                 || target.process_id == std::process::id()
                 || target.control_handle == target.window_handle
                 || !before.selected.is_empty()
@@ -1781,28 +1807,15 @@ mod windows_backend {
                 DirectDispatch::Confirmed
             }
         }
-        fn paste(
-            &self,
-            target: &TargetWindow,
-            policy: SafetyPolicy,
-            sequence: u32,
-        ) -> Result<bool, InjectionError> {
-            self.paste_with_receipt(target, policy, sequence, None)
+        fn paste(&self, target: &TargetWindow, sequence: u32) -> Result<bool, InjectionError> {
+            self.paste_with_receipt(target, sequence, None)
         }
         fn paste_with_receipt(
             &self,
             target: &TargetWindow,
-            policy: SafetyPolicy,
             sequence: u32,
             receipt: Option<&dyn TerminalReceipt>,
         ) -> Result<bool, InjectionError> {
-            self.validate_target(target)?;
-            if !policy.permits_ime(self.ime_composition_active(target)?) || !modifiers_released() {
-                return Ok(false);
-            }
-            if !policy.permits_selection(self, target) {
-                return Ok(false);
-            }
             // Ctrl+V, or Shift+Insert for the few apps that read Ctrl+V as a
             // control character. A failed process lookup keeps Ctrl+V.
             let (modifier, key) =
@@ -1815,9 +1828,9 @@ mod windows_backend {
                 keyboard_input(modifier, true),
             ];
             self.validate_target(target)?;
-            // The selection check above is a UIA round trip; a modifier
+            // Target validation includes a UIA round trip; a modifier
             // pressed meanwhile would turn Ctrl+V into another chord
-            // (e.g. Ctrl+Alt+V), so re-check right before sending.
+            // (e.g. Ctrl+Alt+V), so check right before sending.
             // Another reader can materialize the payload and advance its
             // sequence without replacing the delayed clipboard owner.
             let current = match receipt {
@@ -1866,8 +1879,8 @@ mod windows_backend {
             }
             accessibility::collapse_selection(target, expected)
         }
-        fn wait_for_target(&self) {
-            thread::sleep(Duration::from_millis(20));
+        fn wait_for_target(&self, attempt: usize) {
+            thread::sleep(poll_backoff(attempt));
         }
         fn clipboard_not_restored(&self) {
             self.unrestored.record();
