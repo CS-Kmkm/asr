@@ -400,6 +400,8 @@ KDA 予測ネットワークは変更していない。係数は `dev` で決め
 - 音量がほぼ一定の短い発声（切り詰めた「あー」など）は、定常雑音と区別できず棄却されることがある（合成音で確認）。
 - 途中に短いデジタル無音（欠落）があると床が崩れる問題を、`holdout` 評価後の監査で見つけて直した。
   評価に使った全音声で前段の出力は修正前と一致したため、本章の数値は変わらない。
+- デジタル無音が録音の1/5以上を占め、その後に室内雑音が続く場合や、ゼロに近い微小な値が約100 ms続く場合は、
+  床が下がって雑音を発話とみなし、終端が成立しないことがある（監査で合成音により確認、実機での頻度は不明）。
 - Silero のゲートは、最初の小声録音でモデルを取得する間は働かない。誤って取り消した録音は履歴に残らない。破損したモデルファイルは自動修復されない。
 - Gemini Neon による独立監査は未実施。
 
@@ -408,7 +410,7 @@ KDA 予測ネットワークは変更していない。係数は `dev` で決め
 集計は `docs/eval_set/results/issue-131-holdout-{frozen,secondary,tight-white-58,tight-white-51}-v1.json`（認識文は含まない）。重みと音声は `bench_data/` にあり、Git には含めない。
 
 ```powershell
-python scripts/eval_haas_weights.py --output bench_data/results/issue-131/holdout `
+python scripts/eval_haas_weights.py --output bench_data/results/issue-131/<新しいフォルダ> `
   --manifest jvs-quiet-clean-holdout-v1 --tight --noise-dbfs -51 `
   --front-end quiet_whisper --front-end quiet_whisper_v2 --model base=<Haas-629M-ja-v1.5-Q8_0.gguf> `
   --compare quiet_whisper/base:quiet_whisper_v2/base
