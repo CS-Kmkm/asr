@@ -79,6 +79,7 @@ hold/toggle behave as before, and automatic voice mode takes precedence.
 
 **Quiet / whisper mode**（小声・囁きモード、Settings → Input、既定はオフ）は、小声や囁き声向けに
 ゲイン・ノイズ抑制・発話検出をこのPC上で調整します。音声の送信先やモデルは変わりません。オフでは通常モードの処理は従来どおりです。
+標準の `speech.cpp` では、息を文字にした短い結果を取り消すため、小型の発話検出モデル（Silero、約1.2 MB）を初回の小声録音時に取得します（オフラインモードでは取得しません）。
 騒がしい場所では息や衣擦れの音を拾いやすくなります。評価結果と制限は
 [小声・囁き声の研究ノート](docs/whisper_speech_research.md)を参照してください。
 
