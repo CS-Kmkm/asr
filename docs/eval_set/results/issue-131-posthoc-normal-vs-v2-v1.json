@@ -1,0 +1,239 @@
+{
+ "models": {
+  "base": "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b"
+ },
+ "bootstrap": 2000,
+ "seed": 20261214,
+ "runs": [
+  {
+   "condition": "jvs-parallel-holdout-v1",
+   "front_end": "normal",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 100,
+   "cer_e2e": 3.126699293094073,
+   "cer_conditional": 3.126699293094073,
+   "nonempty": 100,
+   "gain_median": 2.4383386373519897,
+   "peak_max": 1.0
+  },
+  {
+   "condition": "jvs-parallel-holdout-v1",
+   "front_end": "quiet_whisper_v2",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 100,
+   "cer_e2e": 3.317020119630234,
+   "cer_conditional": 3.317020119630234,
+   "nonempty": 100,
+   "gain_median": 1.9492693543434143,
+   "peak_max": 0.8999999761581421
+  },
+  {
+   "condition": "jvs-quiet-noisy-holdout-v1",
+   "front_end": "normal",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 100,
+   "cer_e2e": 4.839586731919521,
+   "cer_conditional": 4.839586731919521,
+   "nonempty": 100,
+   "gain_median": 4.0,
+   "peak_max": 0.20160312950611115
+  },
+  {
+   "condition": "jvs-quiet-noisy-holdout-v1",
+   "front_end": "quiet_whisper_v2",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 100,
+   "cer_e2e": 4.159869494290375,
+   "cer_conditional": 4.159869494290375,
+   "nonempty": 100,
+   "gain_median": 16.0,
+   "peak_max": 0.8078515529632568
+  },
+  {
+   "condition": "jvs-whisper-holdout-v1",
+   "front_end": "normal",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 96,
+   "cer_e2e": 6.288935034114506,
+   "cer_conditional": 3.5714285714285716,
+   "nonempty": 96,
+   "gain_median": 4.0,
+   "peak_max": 0.6253119111061096
+  },
+  {
+   "condition": "jvs-whisper-holdout-v1",
+   "front_end": "quiet_whisper_v2",
+   "model": "base",
+   "items": 100,
+   "vad_passed": 100,
+   "cer_e2e": 3.589439335508751,
+   "cer_conditional": 3.589439335508751,
+   "nonempty": 100,
+   "gain_median": 16.0,
+   "peak_max": 0.8999999761581421
+  },
+  {
+   "condition": "practical-ja-holdout-v1",
+   "front_end": "normal",
+   "model": "base",
+   "items": 200,
+   "vad_passed": 190,
+   "cer_e2e": 10.116320056397603,
+   "cer_conditional": 4.542051410032443,
+   "nonempty": 190,
+   "gain_median": 1.8835641741752625,
+   "peak_max": 1.0
+  },
+  {
+   "condition": "practical-ja-holdout-v1",
+   "front_end": "quiet_whisper_v2",
+   "model": "base",
+   "items": 200,
+   "vad_passed": 200,
+   "cer_e2e": 4.194571730701445,
+   "cer_conditional": 4.194571730701445,
+   "nonempty": 200,
+   "gain_median": 1.5034893155097961,
+   "peak_max": 0.9000000357627869
+  }
+ ],
+ "comparisons": [
+  {
+   "condition": "jvs-parallel-holdout-v1",
+   "baseline": "normal/base",
+   "candidate": "quiet_whisper_v2/base",
+   "conditional": {
+    "items": 100,
+    "delta_pt": 0.19,
+    "utterance_ci95": [
+     -0.319,
+     1.021
+    ],
+    "speaker_ci95": [
+     -0.32,
+     1.033
+    ],
+    "improved": 4,
+    "worse": 2
+   },
+   "e2e": {
+    "items": 100,
+    "delta_pt": 0.19,
+    "utterance_ci95": [
+     -0.319,
+     1.021
+    ],
+    "speaker_ci95": [
+     -0.32,
+     1.033
+    ],
+    "improved": 4,
+    "worse": 2
+   }
+  },
+  {
+   "condition": "jvs-quiet-noisy-holdout-v1",
+   "baseline": "normal/base",
+   "candidate": "quiet_whisper_v2/base",
+   "conditional": {
+    "items": 100,
+    "delta_pt": -0.68,
+    "utterance_ci95": [
+     -1.27,
+     -0.134
+    ],
+    "speaker_ci95": [
+     -1.289,
+     -0.167
+    ],
+    "improved": 16,
+    "worse": 8
+   },
+   "e2e": {
+    "items": 100,
+    "delta_pt": -0.68,
+    "utterance_ci95": [
+     -1.27,
+     -0.134
+    ],
+    "speaker_ci95": [
+     -1.289,
+     -0.167
+    ],
+    "improved": 16,
+    "worse": 8
+   }
+  },
+  {
+   "condition": "jvs-whisper-holdout-v1",
+   "baseline": "normal/base",
+   "candidate": "quiet_whisper_v2/base",
+   "conditional": {
+    "items": 96,
+    "delta_pt": 0.061,
+    "utterance_ci95": [
+     -0.179,
+     0.32
+    ],
+    "speaker_ci95": [
+     -0.182,
+     0.306
+    ],
+    "improved": 4,
+    "worse": 5
+   },
+   "e2e": {
+    "items": 100,
+    "delta_pt": -2.699,
+    "utterance_ci95": [
+     -5.835,
+     -0.35
+    ],
+    "speaker_ci95": [
+     -5.835,
+     -0.391
+    ],
+    "improved": 8,
+    "worse": 5
+   }
+  },
+  {
+   "condition": "practical-ja-holdout-v1",
+   "baseline": "normal/base",
+   "candidate": "quiet_whisper_v2/base",
+   "conditional": {
+    "items": 190,
+    "delta_pt": -0.212,
+    "utterance_ci95": [
+     -0.466,
+     -0.013
+    ],
+    "speaker_ci95": [
+     -0.495,
+     -0.021
+    ],
+    "improved": 11,
+    "worse": 2
+   },
+   "e2e": {
+    "items": 200,
+    "delta_pt": -5.922,
+    "utterance_ci95": [
+     -9.639,
+     -2.618
+    ],
+    "speaker_ci95": [
+     -15.126,
+     -2.173
+    ],
+    "improved": 21,
+    "worse": 2
+   }
+  }
+ ]
+}

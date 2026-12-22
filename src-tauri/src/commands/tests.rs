@@ -1819,14 +1819,13 @@ fn capture_rate_matches_the_local_decoder() {
 }
 
 #[test]
-fn quiet_mode_selects_the_quiet_whisper_processing_profile() {
-    let normal = capture_config(&Settings::default());
-    assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
-    let settings = Settings {
-        quiet_mode: true,
+fn quiet_whisper_is_the_standard_profile_and_turning_it_off_selects_normal() {
+    let quiet = capture_config(&Settings::default());
+    let normal = capture_config(&Settings {
+        quiet_mode: false,
         ..Settings::default()
-    };
-    let quiet = capture_config(&settings);
+    });
+    assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
     assert_eq!(
         quiet.processing_profile,
         AudioProcessingProfile::QuietWhisper
@@ -1838,21 +1837,48 @@ fn quiet_mode_selects_the_quiet_whisper_processing_profile() {
 }
 
 #[test]
+fn capture_config_knows_models_that_normalize_their_features() {
+    for (backend, model, expected) in [
+        // Without a saved model the backend's default (Haas) runs.
+        ("speech-cpp", None, true),
+        ("speech-cpp", Some("  "), true),
+        ("speech-cpp", Some("haas-ja-v1.0"), true),
+        ("speech-cpp", Some(" haas-ja-v1.5 "), true),
+        ("speech-cpp", Some("parakeet-tdt_ctc-0.6b-ja"), true),
+        ("speech-cpp", Some("qwen3-asr-0.6b"), false),
+        ("sherpa-onnx", Some("parakeet-tdt_ctc-0.6b-ja"), false),
+        ("faster-whisper", None, false),
+        ("openai-compatible", Some("haas-ja-v1.5"), false),
+    ] {
+        let settings = Settings {
+            asr_backend: backend.into(),
+            model_id: model.map(str::to_owned),
+            ..Settings::default()
+        };
+        assert_eq!(
+            capture_config(&settings).feature_normalized_model,
+            expected,
+            "{backend} {model:?}"
+        );
+    }
+}
+
+#[test]
 fn quiet_mode_patches_merge_without_restarting_or_blocking_the_worker() {
     let previous = Settings::default();
-    let patch = serde_json::json!({ "quietMode": true });
+    let patch = serde_json::json!({ "quietMode": false });
     let next = apply_settings_patch(&previous, patch.as_object().unwrap().clone()).unwrap();
-    assert!(next.quiet_mode);
+    assert!(!next.quiet_mode);
     assert_eq!(
         Settings {
-            quiet_mode: false,
+            quiet_mode: true,
             ..next.clone()
         },
         previous
     );
-    let back = serde_json::json!({ "quietMode": false });
+    let back = serde_json::json!({ "quietMode": true });
     assert!(
-        !apply_settings_patch(&next, back.as_object().unwrap().clone())
+        apply_settings_patch(&next, back.as_object().unwrap().clone())
             .unwrap()
             .quiet_mode
     );

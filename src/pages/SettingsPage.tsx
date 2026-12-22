@@ -348,10 +348,10 @@ export function SettingsPage({
               options={[{ value: "off", label: t("Off") }, { value: "low", label: t("Low") }, { value: "medium", label: t("Medium") }, { value: "high", label: t("High") }] as const}
               onCommit={noiseSuppression => onSave({ noiseSuppression })} />} />
           <SettingRow title={t("Quiet / whisper mode")}
-            detail={t("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")}
+            detail={t("Tunes gain, noise suppression and speech detection locally for normal, quiet and whispered speech. On by default. Turn it off to return to the earlier Normal mode if a noisy room is picked up or very short words are missed.")}
             detailMode="inline"
             help={t("Audio tuning runs locally; if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual. Normal mode works exactly as before; in noisy rooms, breath, rustling and other faint sounds are picked up more easily.")}
-            control={<Toggle label={t("Quiet / whisper mode")} checked={settings.quietMode ?? false} disabled={recording} onChange={(value) => onSave({ quietMode: value })} />} />
+            control={<Toggle label={t("Quiet / whisper mode")} checked={settings.quietMode ?? true} disabled={recording} onChange={(value) => onSave({ quietMode: value })} />} />
         </SettingsGroup>
 
         <SettingsGroup title={t("Behavior")}>

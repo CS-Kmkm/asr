@@ -17,6 +17,7 @@ use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 pub(super) mod artifacts;
 mod download;
+pub(crate) mod speech_gate;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests;
 
@@ -51,7 +52,7 @@ const RUNTIME_FILES: [(&str, &str); 14] = [
     ),
     (
         "ggml-cpu-cannonlake.dll",
-        "79bc5e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f70",
+        "79bc65e77f826b2771dedfb1eaf6feaf81d73c1181474565e61c2178948fd3f7",
     ),
     (
         "ggml-cpu-cascadelake.dll",
@@ -483,7 +484,10 @@ impl Protocol {
                     let mut batch = String::with_capacity(BATCH_FLUSH_BYTES + CHUNK_BYTES * 2);
                     for (seq, chunk) in pcm.chunks(CHUNK_BYTES).enumerate() {
                         use std::fmt::Write as _;
-                        let _ = write!(batch, "{{\"type\":\"chunk\",\"id\":\"{target}\",\"seq\":{seq},\"pcm\":\"");
+                        let _ = write!(
+                            batch,
+                            "{{\"type\":\"chunk\",\"id\":\"{target}\",\"seq\":{seq},\"pcm\":\""
+                        );
                         STANDARD.encode_string(chunk, &mut batch);
                         batch.push_str("\"}\n");
                         if batch.len() >= BATCH_FLUSH_BYTES {

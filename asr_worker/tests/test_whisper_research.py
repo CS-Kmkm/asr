@@ -29,6 +29,7 @@ def _load_research_module():  # noqa: ANN202
 
 wdr = _load_research_module()
 f32 = wdr.f32
+_GOLDEN_DIR = _SCRIPT.parents[1] / "docs" / "eval_set"
 RATE = 16_000
 FRAME = 320  # 20 ms at 16 kHz
 PI32 = f32(math.pi)
@@ -363,10 +364,98 @@ class ModuleBTests(unittest.TestCase):
                 self.assertIn("vad_noise_floor", result)
 
 
+V2_PROFILES = ("quiet_whisper_v2", "quiet_whisper_v2_gated")
+
+
+class QuietWhisperV2Tests(unittest.TestCase):
+    """Sections A1-A3 of docs/tasks/issue-131-quiet-whisper-v2.md."""
+
+    def test_floor_is_the_quietest_five_frame_mean_power(self) -> None:
+        def floor(levels: list[float], extra: int = 0) -> float:
+            samples = [value for level in levels for value in [level] * FRAME]
+            return wdr.minimum_statistics_floor(samples + [0.0] * extra, RATE)
+
+        # One 20 ms dip is averaged with its neighbors instead of setting the floor.
+        self.assertAlmostEqual(floor([0.01] * 6 + [0.001] + [0.01] * 6),
+                               math.sqrt((4 * 0.01 ** 2 + 0.001 ** 2) / 5), places=7)
+        self.assertAlmostEqual(floor([0.02] * 4 + [0.001] * 5 + [0.02] * 4), 0.001, places=7)
+        # Leading digital silence is dropped, and so is a dropout with the frames it cuts into;
+        # digital silence that is a fifth of the rest is the real background.
+        self.assertAlmostEqual(floor([0.0] * 10 + [0.01] * 6), 0.01, places=7)
+        self.assertAlmostEqual(floor([0.01] * 8 + [0.004, 0.0, 0.0, 0.003] + [0.01] * 8), 0.01, places=7)
+        self.assertEqual(floor([0.01] * 6 + [0.0] * 5), f32(1e-5))
+        # Fewer than five frames use all of them; an incomplete last frame is ignored.
+        self.assertAlmostEqual(floor([0.01, 0.02], extra=FRAME - 1), math.sqrt(0.00025), places=7)
+        # Without a complete frame the whole input is one frame.
+        self.assertAlmostEqual(wdr.minimum_statistics_floor([0.01] * 100, RATE), 0.01, places=7)
+        for samples in ([], [0.0] * RATE):
+            self.assertEqual(wdr.minimum_statistics_floor(samples, RATE), f32(1e-5))
+
+    def test_gain_is_limited_by_the_output_peak(self) -> None:
+        self.assertEqual(wdr.peak_limited_gain(f32(0.0001), 0.0002), 1.0)
+        self.assertEqual(wdr.peak_limited_gain(0.001, 0.01), 16.0)
+        self.assertEqual(wdr.peak_limited_gain(0.5, 0.9), 0.5)
+        self.assertAlmostEqual(wdr.peak_limited_gain(0.01, 0.25), 3.6, places=6)
+        # Below the 0.5 minimum when the peak requires it, and with manual gain included.
+        self.assertAlmostEqual(wdr.peak_limited_gain(0.5, 1.9), 0.9 / 1.9, places=6)
+        self.assertAlmostEqual(4.0 * wdr.peak_limited_gain(0.01, 0.1, manual_gain=4.0) * 0.1, 0.9, places=6)
+
+    def test_tight_recording_keeps_its_gain(self) -> None:
+        tight = wdr.golden_inputs(2)["tight_recording"]
+        self.assertLess(wdr.process_samples(tight, RATE, profile="quiet_whisper")["applied_agc_gain"], 1.1)
+        for profile in V2_PROFILES:
+            with self.subTest(profile=profile):
+                result = wdr.process_samples(tight, RATE, profile=profile)
+                self.assertGreater(result["applied_agc_gain"], 5.0)
+                self.assertAlmostEqual(result["output_rms"], 0.08, places=5)
+                self.assertTrue(result["vad_passed"])
+
+    def test_output_peak_stays_below_the_limiter(self) -> None:
+        inputs = {**wdr.golden_inputs(2), "full_scale": noise(0.3, 0.57, seed=21),
+                  "square": ([1.0] * 200 + [-1.0] * 200) * 8}
+        for name, samples in inputs.items():
+            for profile in V2_PROFILES:
+                with self.subTest(name=name, profile=profile):
+                    result = wdr.process_samples(samples, RATE, profile=profile)
+                    self.assertLessEqual(result["output_peak"], 0.9 + 1e-6)
+        click = wdr.process_samples(inputs["whisper_with_click"], RATE, profile="quiet_whisper_v2")
+        self.assertAlmostEqual(click["output_peak"], 0.9, places=6)
+
+    def test_stationary_sounds_are_rejected(self) -> None:
+        cases = {"digital_silence": silence(1.0)}
+        for level in (0.0005, 0.0028, 0.01):
+            cases[f"noise_{level}"] = noise(1.0, level, seed=11)
+            cases[f"late_noise_{level}"] = silence(0.2) + noise(1.0, level, seed=12)
+            for frequency in (50.0, 60.0, 120.0):
+                cases[f"hum_{frequency}_{level}"] = tone(1.0, frequency, level)
+        for name, samples in cases.items():
+            for profile in V2_PROFILES:
+                with self.subTest(name=name, profile=profile):
+                    result = wdr.process_samples(samples, RATE, profile=profile)
+                    self.assertEqual((result["vad_passed"], result["voiced_ms"]), (False, 0.0))
+
+    def test_noise_after_speech_does_not_hold_the_endpoint(self) -> None:
+        samples = wdr.golden_inputs(2)["speech_over_white_noise"]
+        for profile in V2_PROFILES:
+            with self.subTest(profile=profile):
+                result = wdr.process_samples(samples, RATE, profile=profile)
+                # 200 ms of speech plus the six-frame hangover, then released.
+                self.assertEqual((result["vad_passed"], result["voiced_ms"], result["trailing_silence_ms"]),
+                                 (True, 320.0, 80.0))
+                decisions = wdr.DualFeatureVadV2().frame_decisions(result["samples"], RATE)
+                self.assertEqual(decisions[-4:], [(False, False)] * 4)
+        # A soft tail holds the endpoint without counting as voice.
+        tail = [0.0005] * (10 * FRAME) + [0.1] * (3 * FRAME) + [0.0005] * (8 * FRAME) + [0.002] * (2 * FRAME)
+        self.assertEqual(wdr.DualFeatureVadV2().frame_decisions(tail, RATE)[-3:],
+                         [(False, False), (False, True), (False, True)])
+        self.assertEqual(wdr.DualFeatureVadV2().frame_decisions([], RATE), [])
+
+
 class ProfileTests(unittest.TestCase):
     def test_profile_registry_and_result_shape(self) -> None:
         self.assertEqual(list(wdr.PROFILES), ["normal", "ablation_a_agc", "ablation_b_vad", "quiet_whisper",
-                                              "quiet_whisper_tilt_lowboost", "quiet_whisper_preemph"])
+                                              "quiet_whisper_tilt_lowboost", "quiet_whisper_preemph",
+                                              "quiet_whisper_v2", "quiet_whisper_v2_gated"])
         samples = silence(0.1) + tone(0.2, 300.0, 0.05) + silence(0.1)
         for profile in wdr.PROFILES:
             with self.subTest(profile=profile):
@@ -408,7 +497,7 @@ class ProfileTests(unittest.TestCase):
     def test_plain_float_path_agrees_on_vad_decisions(self) -> None:
         inputs = wdr.golden_inputs()
         for name in ("digital_silence", "loud_tone_300hz", "hf_whisper_burst", "multi_segment"):
-            for profile in ("normal", "quiet_whisper"):
+            for profile in ("normal", "quiet_whisper", "quiet_whisper_v2", "quiet_whisper_v2_gated"):
                 with self.subTest(name=name, profile=profile):
                     exact = wdr.process_samples(inputs[name], RATE, profile=profile)
                     approximate = wdr.process_samples(inputs[name], RATE, profile=profile, exact_f32=False)
@@ -470,6 +559,21 @@ class FileAndGoldenTests(unittest.TestCase):
                               (("digital_silence", "quiet_whisper"), False), (("hf_whisper_burst", "quiet_whisper"), True),
                               (("multi_segment", "quiet_whisper"), True)):
             self.assertEqual(decisions[key], expected, key)
+
+    def test_committed_golden_files_are_reproduced(self) -> None:
+        v2 = wdr.export_golden_vectors(version=2)
+        self.assertEqual((v2["schema"], v2["profiles"]), ("whisper-dsp-golden/2", ["normal", *V2_PROFILES]))
+        self.assertEqual([vector["name"] for vector in v2["vectors"]], list(wdr.golden_inputs(2)))
+        for name, data in (("whisper_dsp_golden_v1.json", self.golden), ("whisper_dsp_golden_v2.json", v2)):
+            with self.subTest(name=name):
+                # Not assertEqual: its diff of megabytes of samples would never finish.
+                committed = json.loads((_GOLDEN_DIR / name).read_text(encoding="utf-8"))
+                self.assertTrue(committed == data, f"{name} differs from the generator")
+        path = self.root / "v2.json"
+        self.assertEqual(wdr.main(["--export-golden-vectors", str(path), "--golden-version", "2"]), 0)
+        self.assertTrue(json.loads(path.read_text(encoding="utf-8")) == v2)
+        with self.assertRaises(ValueError):
+            wdr.export_golden_vectors(version=3)
 
     def test_golden_file_and_cli_never_overwrite(self) -> None:
         path = self.root / "golden.json"

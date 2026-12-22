@@ -51,23 +51,23 @@ test("a settings event supersedes both pending initial and retry reads", async (
   expect(result.current.settings.historyRetention).toBe("one_week");
   expect(updateSettings).not.toHaveBeenCalled();
 });
-test("legacy snapshots without quietMode show quiet mode off from the load and settings-changed", async () => {
+test("legacy snapshots without quietMode show quiet mode on from the load and settings-changed", async () => {
   const legacy: Partial<typeof defaultSettings> = { ...defaultSettings, setupComplete: true };
   delete legacy.quietMode;
   vi.mocked(getSettings).mockResolvedValueOnce({ settings: legacy as typeof defaultSettings, revision: 1 });
   const { result } = fixture();
   await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
-  expect(defaultSettings.quietMode).toBe(false);
-  expect(result.current.settings.quietMode).toBe(false);
+  expect(defaultSettings.quietMode).toBe(true);
+  expect(result.current.settings.quietMode).toBe(true);
   await waitFor(() => expect(subscriptions.size).toBe(1));
   await act(async () => {
-    for (const handler of subscriptions) handler({ payload: { settings: { ...defaultSettings, setupComplete: true, quietMode: true }, revision: 2 } });
+    for (const handler of subscriptions) handler({ payload: { settings: { ...defaultSettings, setupComplete: true, quietMode: false }, revision: 2 } });
   });
-  expect(result.current.settings.quietMode).toBe(true);
+  expect(result.current.settings.quietMode).toBe(false);
   await act(async () => {
     for (const handler of subscriptions) handler({ payload: { settings: { ...legacy, theme: "dark" } as typeof defaultSettings, revision: 3 } });
   });
-  expect(result.current.settings.quietMode).toBe(false);
+  expect(result.current.settings.quietMode).toBe(true);
   expect(result.current.settings.theme).toBe("dark");
   expect(updateSettings).not.toHaveBeenCalled();
 });

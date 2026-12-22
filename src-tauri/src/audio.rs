@@ -17,9 +17,9 @@ use dsp::resample_linear_owned;
 pub(crate) use dsp::StreamingResampler;
 #[cfg(test)]
 pub use dsp::{interleaved_to_mono, resample_linear};
-pub(crate) use vad::DualFeatureVad;
 #[cfg(test)]
 pub use vad::VoiceActivityDetector;
+pub(crate) use vad::{DualFeatureVad, FrameActivity};
 pub use vad::{EnergyVad, EnergyVadConfig, VadAnalysis};
 pub(crate) use wav::{read_pcm16_wav, read_pcm16_wav_file};
 use wav::{temporary_wav_path, write_pcm16_wav};
@@ -141,6 +141,9 @@ pub struct CaptureConfig {
     pub(crate) crash_spool: Option<spool::Policy>,
     /// Enhancement and speech-detection profile of the prepared audio.
     pub processing_profile: AudioProcessingProfile,
+    /// The recognizer normalizes its input features itself, so the quiet
+    /// profile's waveform noise gate would only distort them.
+    pub feature_normalized_model: bool,
 }
 
 impl Default for CaptureConfig {
@@ -157,11 +160,23 @@ impl Default for CaptureConfig {
             retain_interrupted_audio: false,
             crash_spool: None,
             processing_profile: AudioProcessingProfile::Normal,
+            feature_normalized_model: false,
         }
     }
 }
 
 impl CaptureConfig {
+    /// `enhancement` as the processing profile applies it.
+    fn applied_enhancement(&self) -> AudioEnhancementConfig {
+        let mut enhancement = self.enhancement;
+        if self.feature_normalized_model
+            && self.processing_profile == AudioProcessingProfile::QuietWhisper
+        {
+            enhancement.noise_suppression = NoiseSuppressionLevel::Off;
+        }
+        enhancement
+    }
+
     /// Whether audio prepared with `other` is resampled and enhanced exactly
     /// as with this configuration (the device and file location aside).
     pub(crate) fn prepares_like(&self, other: &Self) -> bool {
@@ -170,6 +185,7 @@ impl CaptureConfig {
             && self.vad == other.vad
             && self.enhancement == other.enhancement
             && self.processing_profile == other.processing_profile
+            && self.feature_normalized_model == other.feature_normalized_model
     }
 }
 
@@ -187,8 +203,9 @@ pub enum AudioProcessingProfile {
     /// VAD-silent median noise floor, gain up to 4x, and the energy VAD.
     #[default]
     Normal,
-    /// Opt-in quiet/whisper profile: percentile noise floor, gentle noise
-    /// suppression, SNR-capped gain up to 16x, and `DualFeatureVad`.
+    /// Opt-in quiet/whisper profile: minimum-statistics noise floor, a gentle
+    /// noise gate only for models without feature normalization, gain up to
+    /// 16x within peak headroom, and the noise-relative `DualFeatureVad`.
     QuietWhisper,
 }
 
@@ -301,6 +318,10 @@ impl AudioSnapshot {
     }
 }
 
+/// How far above the quietest probed frame a raw frame must be to count as
+/// certain voice in the quiet profile.
+const QUIET_VOICE_OVER_TAIL_MINIMUM: f32 = 2.0;
+
 /// The newest raw audio of a recording (see `AudioCapture::probe`).
 pub struct AudioProbe {
     /// Audio captured after `since`.
@@ -322,18 +343,29 @@ impl AudioProbe {
     /// will be voice after enhancement, judging voice as a processed RMS of
     /// `voice_ratio` x the profile's full-band VAD threshold. `None` when no
     /// tail frame is certainly voice; quiet raw audio may still be voice
-    /// once enhanced.
+    /// once enhanced. The quiet profile amplifies stationary noise past the
+    /// absolute level, so there a frame must also stand out from the tail's
+    /// quietest one.
     pub(crate) fn quiet_after_voice(&self, frame: Duration, voice_ratio: f32) -> Option<Duration> {
         let voice_rms = match self.processing_profile {
             AudioProcessingProfile::Normal => self.vad.rms_threshold,
             AudioProcessingProfile::QuietWhisper => DualFeatureVad::FULLBAND_RMS,
         };
-        let floor = dsp::raw_voice_floor_for_profile(
+        let mut floor = dsp::raw_voice_floor_for_profile(
             self.processing_profile,
             self.enhancement,
             voice_ratio * voice_rms,
         );
         let frame_len = duration_to_samples(frame, self.input_sample_rate).max(1);
+        if self.processing_profile == AudioProcessingProfile::QuietWhisper {
+            // A partial frame of a few samples has no meaningful level.
+            let quietest = self
+                .tail
+                .chunks_exact(frame_len)
+                .map(centered_rms)
+                .fold(f32::INFINITY, f32::min);
+            floor = floor.max(QUIET_VOICE_OVER_TAIL_MINIMUM * quietest);
+        }
         let frames = self.tail.len().div_ceil(frame_len);
         (0..frames).rev().find_map(|index| {
             let start = index * frame_len;
@@ -349,7 +381,7 @@ impl AudioProbe {
             duration,
             tail,
             input_sample_rate: TARGET_SAMPLE_RATE,
-            enhancement: config.enhancement,
+            enhancement: config.applied_enhancement(),
             vad: config.vad,
             processing_profile: config.processing_profile,
         }
@@ -1185,7 +1217,7 @@ impl AudioCapture for CpalAudioCapture {
             duration: samples_to_duration(shared.samples.len() - start, rate),
             tail: shared.samples[tail..].to_vec(),
             input_sample_rate: rate,
-            enhancement: active.config.enhancement,
+            enhancement: active.config.applied_enhancement(),
             vad: active.config.vad,
             processing_profile: active.config.processing_profile,
         }))
@@ -1407,7 +1439,7 @@ fn prepare_samples(
         &mut samples,
         config.target_sample_rate,
         config.processing_profile,
-        config.enhancement,
+        config.applied_enhancement(),
         config.vad,
     );
     Ok(PreparedAudio { samples, config })
@@ -2699,6 +2731,54 @@ mod tests {
             quiet.quiet_after_voice(frame, 0.2),
             Some(Duration::from_millis(300))
         );
+    }
+
+    #[test]
+    fn quiet_whisper_probe_does_not_take_stationary_noise_for_voice() {
+        let frame = Duration::from_millis(20);
+        let window = Duration::from_millis(1_100);
+        let mut seed = 131u32;
+        // 1 s and a partial frame of white noise above the raw voice floor.
+        let noise: Vec<f32> = (0..24_007)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32 * 0.02
+            })
+            .collect();
+        let config = quiet_whisper_config();
+        let probe = AudioProbe::for_test(window, noise.clone(), &config);
+        assert_eq!(probe.quiet_after_voice(frame, 0.2), None);
+        let mut spoken: Vec<f32> = (0..2_400).map(|i| (i as f32 * 0.1).sin() * 0.1).collect();
+        spoken.extend(&noise);
+        let probe = AudioProbe::for_test(window, spoken, &config);
+        assert_eq!(
+            probe.quiet_after_voice(frame, 0.2),
+            Some(samples_to_duration(noise.len(), TARGET_SAMPLE_RATE))
+        );
+    }
+
+    #[test]
+    fn feature_normalized_models_skip_only_the_quiet_noise_gate() {
+        let quiet = quiet_whisper_config();
+        let normalized = CaptureConfig {
+            feature_normalized_model: true,
+            ..quiet.clone()
+        };
+        assert!(!normalized.prepares_like(&quiet));
+        assert!(!quiet.prepares_like(&normalized));
+        assert_eq!(quiet.applied_enhancement(), quiet.enhancement);
+        assert_eq!(
+            normalized.applied_enhancement(),
+            AudioEnhancementConfig {
+                noise_suppression: NoiseSuppressionLevel::Off,
+                ..quiet.enhancement
+            }
+        );
+        let normal = CaptureConfig {
+            feature_normalized_model: true,
+            ..CaptureConfig::default()
+        };
+        assert_eq!(normal.applied_enhancement(), normal.enhancement);
     }
 
     #[test]

@@ -9,9 +9,10 @@
 //!
 //! Decisions (audit item A5):
 //! - Boundaries: a range ends in the middle of a run of at least
-//!   [`BOUNDARY_SILENCE`] in which every 20 ms frame of the prepared audio
-//!   stays below the live-segmentation continuation level (0.2 x the VAD
-//!   threshold), so each side keeps at least half of that pause. A range
+//!   [`BOUNDARY_SILENCE`] in which no 20 ms frame of the prepared audio
+//!   continues speech for the live segmentation's [`VoiceGate`] (0.2 x the
+//!   VAD threshold, or the quiet profile's noise-relative level), so each
+//!   side keeps at least half of that pause. A range
 //!   holds at least [`MIN_RANGE`] of audio and voice of at least the VAD's
 //!   minimum (or no voice at all); among the cuts available, the latest that
 //!   keeps the range within [`MAX_RANGE`] wins. Continuous speech without
@@ -44,10 +45,12 @@
 //! quantization, device, locale, the setting itself), the prompt, the
 //! resident model generation and the preparation configuration are the ones
 //! of the stop path, every range succeeded, every range or tail judged
-//! silent is below the VAD threshold in the prepared whole recording too,
-//! and the ranges and tail cover the recording exactly. Otherwise the whole recording is recognized as
-//! before, and a content-free metric records the reason.
-use super::segmentation::{append_utterance, FRAME, VOICE_HYSTERESIS};
+//! silent holds no voice frame in the prepared whole recording either
+//! (judged by the same gate, with the noise floor of the whole recording),
+//! and the ranges and tail cover the recording exactly. Otherwise the whole
+//! recording is recognized as before, and a content-free metric records the
+//! reason.
+use super::segmentation::{append_utterance, frame_samples, VoiceGate};
 use crate::{
     asr::{AsrError, ModelResidency, Segment, Transcriber, Transcript},
     audio::{self, AudioCapture, AudioError, AudioSnapshot, CaptureConfig, FinalTail},
@@ -98,7 +101,7 @@ pub(crate) enum Fallback {
     /// Preparing a range or the tail failed.
     PreparationFailed,
     /// A range or the tail prepared on its own showed no voice, but the
-    /// prepared whole recording reaches the VAD threshold there, so the
+    /// prepared whole recording has a voice frame there, so the
     /// whole-recording request would decode that sound.
     VoiceMismatch,
     /// Recognizing the tail failed.
@@ -408,12 +411,7 @@ fn plan_range(
         Err(error) => return Err(error),
     };
     let rate = analysis.config.target_sample_rate;
-    let Some(cut) = find_boundary(
-        &analysis.samples,
-        rate,
-        analysis.config.vad.rms_threshold,
-        analysis.config.vad.minimum_voice_duration,
-    ) else {
+    let Some(cut) = find_boundary(&analysis.samples, &analysis.config) else {
         return Ok(None);
     };
     let raw_cut = ((cut as f64 * f64::from(snapshot.input_sample_rate()) / f64::from(rate)).round()
@@ -431,33 +429,18 @@ fn plan_range(
     Ok(Some((raw_cut, artifact)))
 }
 
-/// Whether any VAD frame of `prepared` reaches the VAD threshold.
-fn reaches_vad_threshold(prepared: &[f32], config: &CaptureConfig) -> bool {
-    let frame = samples(config.vad.frame_duration, config.target_sample_rate).max(1);
-    let threshold = f64::from(config.vad.rms_threshold);
-    prepared.chunks(frame).any(|values| {
-        let mean_square =
-            values.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / values.len() as f64;
-        mean_square.sqrt() >= threshold
-    })
-}
-
 fn samples(duration: Duration, rate: u32) -> usize {
     (duration.as_secs_f64() * f64::from(rate)).round() as usize
 }
 
 /// The prepared-sample index of a boundary in `prepared` (see the module
 /// documentation), or `None`.
-fn find_boundary(
-    prepared: &[f32],
-    rate: u32,
-    vad_threshold: f32,
-    minimum_voice: Duration,
-) -> Option<usize> {
-    let frame = samples(FRAME, rate).max(1);
-    let continuation = f64::from(vad_threshold) * VOICE_HYSTERESIS;
+fn find_boundary(prepared: &[f32], config: &CaptureConfig) -> Option<usize> {
+    let rate = config.target_sample_rate;
+    let frame = frame_samples(rate as usize);
+    let gate = VoiceGate::new(prepared, config);
     let needed_quiet = samples(BOUNDARY_SILENCE, rate);
-    let minimum_voice = samples(minimum_voice, rate);
+    let minimum_voice = samples(gate.minimum_voice_duration, rate);
     let (min_range, max_range) = (samples(MIN_RANGE, rate), samples(MAX_RANGE, rate));
     let mut candidates = Vec::new();
     let mut voiced = 0;
@@ -474,14 +457,13 @@ fn find_boundary(
     };
     for (index, values) in prepared.chunks(frame).enumerate() {
         let start = index * frame;
-        let rms = (values.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / values.len() as f64)
-            .sqrt();
-        if rms >= continuation {
+        let activity = gate.classify(index, values);
+        if activity.continues {
             if let Some(quiet) = quiet_start.take() {
                 consider(quiet, start, voiced, heard);
             }
             heard = true;
-            if rms >= f64::from(vad_threshold) {
+            if activity.voice {
                 voiced += values.len();
             }
         } else if quiet_start.is_none() {
@@ -720,7 +702,7 @@ async fn join_recorded(
     }
 }
 
-/// Whether the prepared whole recording at `path` reaches the VAD threshold
+/// Whether the prepared whole recording at `path` has a voice frame
 /// in any of the raw sample spans `parts` (at `input_rate`).
 fn sound_in_whole_recording(
     path: &Path,
@@ -729,12 +711,13 @@ fn sound_in_whole_recording(
     config: &CaptureConfig,
 ) -> Result<bool, AudioError> {
     let (samples, rate) = audio::read_pcm16_wav(path)?;
+    let gate = VoiceGate::new(&samples, config);
     let at = |raw: usize| {
         ((raw as f64 * f64::from(rate) / f64::from(input_rate)).round() as usize).min(samples.len())
     };
     Ok(parts.iter().any(|&(start, end)| {
         let (start, end) = (at(start), at(end));
-        start < end && reaches_vad_threshold(&samples[start..end], config)
+        start < end && gate.voice_within(&samples, rate as usize, start, end)
     }))
 }
 

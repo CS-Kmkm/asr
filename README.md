@@ -77,8 +77,10 @@ replaced. The overlay names the chosen route for a moment; a Smart edit
 reports that Ctrl+Z in the app undoes it. The other mode shortcuts and
 hold/toggle behave as before, and automatic voice mode takes precedence.
 
-**Quiet / whisper mode**（小声・囁きモード、Settings → Input、既定はオフ）は、小声や囁き声向けに
-ゲイン・ノイズ抑制・発話検出をこのPC上で調整します。音声の送信先やモデルは変わりません。オフでは通常モードの処理は従来どおりです。
+**Quiet / whisper mode**（小声・囁きモード、Settings → Input、既定はオン）は、通常の声から小声・囁き声まで、
+ゲイン・ノイズ抑制・発話検出をこのPC上で調整します。音声の送信先やモデルは変わりません。以前の設定で保存されたオフは、更新時に一度だけオンになります。
+騒がしい場所で雑音を拾う場合や、ごく短い発話が認識されない場合は、オフにすると従来の通常モードに戻ります。
+標準の `speech.cpp` では、息を文字にした短い結果を取り消すため、小型の発話検出モデル（Silero、約1.2 MB）を既定設定での初回録音時に取得します（オフラインモードでは取得しません）。
 騒がしい場所では息や衣擦れの音を拾いやすくなります。評価結果と制限は
 [小声・囁き声の研究ノート](docs/whisper_speech_research.md)を参照してください。
 

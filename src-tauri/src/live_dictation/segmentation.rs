@@ -1,4 +1,6 @@
-use crate::audio::{AudioProcessingProfile, DualFeatureVad, PreparedAudio};
+use crate::audio::{
+    AudioProcessingProfile, CaptureConfig, DualFeatureVad, FrameActivity, PreparedAudio,
+};
 use std::time::Duration;
 
 /// A frame at or above this fraction of the VAD threshold continues speech
@@ -44,16 +46,14 @@ impl Segmentation {
         let rate = audio.config.target_sample_rate as usize;
         let frame = frame_samples(rate);
         let padding = rate / 5;
-        let gate = VoiceGate::new(audio);
+        let gate = VoiceGate::new(&audio.samples, &audio.config);
         let minimum_voice = (gate.minimum_voice_duration.as_secs_f64() * rate as f64) as usize;
         let mut first_voice = None;
         let mut last_voice = 0;
         let mut voiced = 0;
         for (index, values) in audio.samples.chunks(frame).enumerate() {
             let end = index * frame + values.len();
-            let energy =
-                values.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / values.len() as f64;
-            let (voice, continues) = gate.classify(index, energy.sqrt());
+            let FrameActivity { voice, continues } = gate.classify(index, values);
             // Hysteresis: require normal voice energy to start recognition,
             // but a quieter continuation must not be treated as silence.
             if continues {
@@ -170,40 +170,42 @@ impl Segmentation {
     }
 }
 
-fn frame_samples(rate: usize) -> usize {
+pub(super) fn frame_samples(rate: usize) -> usize {
     (rate * FRAME.as_millis() as usize / 1000).max(1)
 }
 
-/// How `plan` and `trailing_quiet` classify `FRAME`-long frames for the
-/// audio's processing profile.
-struct VoiceGate {
+/// How live segmentation and incremental ranges classify the `FRAME`-long
+/// frames of one prepared window for its processing profile.
+pub(super) struct VoiceGate {
     kind: VoiceGateKind,
-    minimum_voice_duration: Duration,
+    pub(super) minimum_voice_duration: Duration,
 }
 
 enum VoiceGateKind {
     /// Frames at or above the energy VAD threshold are voice.
     Energy { threshold: f64 },
-    /// `DualFeatureVad`'s per-frame decisions are voice, so whispered and
-    /// quiet speech the quiet profile accepts can also end an utterance.
-    Dual { active: Vec<bool> },
+    /// `DualFeatureVad`'s per-frame decisions, so whispered and quiet speech
+    /// the quiet profile accepts can also end an utterance, and room noise
+    /// it amplified does not continue one.
+    Dual { frames: Vec<FrameActivity> },
 }
 
 impl VoiceGate {
-    fn new(audio: &PreparedAudio) -> Self {
-        match audio.config.processing_profile {
+    /// The gate of the whole prepared window `samples`.
+    pub(super) fn new(samples: &[f32], config: &CaptureConfig) -> Self {
+        match config.processing_profile {
             AudioProcessingProfile::Normal => Self {
                 kind: VoiceGateKind::Energy {
-                    threshold: f64::from(audio.config.vad.rms_threshold),
+                    threshold: f64::from(config.vad.rms_threshold),
                 },
-                minimum_voice_duration: audio.config.vad.minimum_voice_duration,
+                minimum_voice_duration: config.vad.minimum_voice_duration,
             },
             AudioProcessingProfile::QuietWhisper => {
                 let vad = DualFeatureVad::default();
                 assert_eq!(vad.frame_duration, FRAME);
                 Self {
                     kind: VoiceGateKind::Dual {
-                        active: vad.frame_activity(&audio.samples, audio.config.target_sample_rate),
+                        frames: vad.frame_activity(samples, config.target_sample_rate),
                     },
                     minimum_voice_duration: vad.minimum_voice_duration,
                 }
@@ -211,21 +213,48 @@ impl VoiceGate {
         }
     }
 
-    /// Whether frame `index` with RMS `rms` is voice, and whether it at
-    /// least continues speech (the hysteresis below voice).
-    fn classify(&self, index: usize, rms: f64) -> (bool, bool) {
+    /// Whether frame `index` of the window, holding `values`, is voice, and
+    /// whether it at least continues speech (the hysteresis below voice).
+    pub(super) fn classify(&self, index: usize, values: &[f32]) -> FrameActivity {
         match &self.kind {
             VoiceGateKind::Energy { threshold } => {
-                (rms >= *threshold, rms >= *threshold * VOICE_HYSTERESIS)
+                let rms = rms(values);
+                FrameActivity {
+                    voice: rms >= *threshold,
+                    continues: rms >= *threshold * VOICE_HYSTERESIS,
+                }
             }
-            VoiceGateKind::Dual { active } => {
-                let voice = active.get(index).copied().unwrap_or(false);
-                let quiet_continuation =
-                    rms >= f64::from(DualFeatureVad::FULLBAND_RMS) * VOICE_HYSTERESIS;
-                (voice, voice || quiet_continuation)
+            VoiceGateKind::Dual { frames } => frames.get(index).copied().unwrap_or_default(),
+        }
+    }
+
+    /// Whether any frame of `samples[start..end]` is voice, `samples` being
+    /// the gate's whole window. The energy gate frames the span from its
+    /// start; the dual gate uses the window's frames that overlap it.
+    pub(super) fn voice_within(
+        &self,
+        samples: &[f32],
+        rate: usize,
+        start: usize,
+        end: usize,
+    ) -> bool {
+        let frame = frame_samples(rate);
+        match &self.kind {
+            VoiceGateKind::Energy { threshold } => samples[start..end]
+                .chunks(frame)
+                .any(|values| rms(values) >= *threshold),
+            VoiceGateKind::Dual { frames } => {
+                start < end
+                    && frames[start / frame..end.div_ceil(frame)]
+                        .iter()
+                        .any(|activity| activity.voice)
             }
         }
     }
+}
+
+fn rms(values: &[f32]) -> f64 {
+    (values.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
 }
 
 /// Audio after the end of the last frame that `plan` counts as voice, or the
@@ -233,15 +262,13 @@ impl VoiceGate {
 pub(super) fn trailing_quiet(audio: &PreparedAudio) -> Duration {
     let rate = audio.config.target_sample_rate as usize;
     let frame = frame_samples(rate);
-    let gate = VoiceGate::new(audio);
+    let gate = VoiceGate::new(&audio.samples, &audio.config);
     let length = audio.samples.len();
     let voiced_end = (0..length.div_ceil(frame)).rev().find_map(|index| {
         let start = index * frame;
         let end = (start + frame).min(length);
         let values = &audio.samples[start..end];
-        let energy =
-            values.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / values.len() as f64;
-        gate.classify(index, energy.sqrt()).1.then_some(end)
+        gate.classify(index, values).continues.then_some(end)
     });
     duration(length - voiced_end.unwrap_or(0), rate)
 }
@@ -273,7 +300,6 @@ pub(super) fn append_utterance(prefix: &str, utterance: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::CaptureConfig;
 
     fn audio(parts: &[(usize, bool)]) -> PreparedAudio {
         let samples = parts
@@ -437,6 +463,44 @@ mod tests {
             "trailing quiet {trailing:?}"
         );
         assert!(trailing >= policy.shortest_endpoint_silence(quiet.duration()));
+    }
+
+    #[test]
+    fn quiet_whisper_profile_endpoints_speech_followed_by_room_noise() {
+        // White room noise at -58 and -51 dBFS under 1.2 s of speech and
+        // alone for one more second.
+        for noise_rms in [0.001_26f32, 0.002_82] {
+            let mut seed = 131u32;
+            let samples = (0..52_800)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let noise = (seed as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32;
+                    let speech = (i as f32 * std::f32::consts::TAU * 300.0 / 24_000.0).sin();
+                    noise * noise_rms * 3f32.sqrt() + if i < 28_800 { speech * 0.012 } else { 0.0 }
+                })
+                .collect();
+            let config = CaptureConfig {
+                processing_profile: AudioProcessingProfile::QuietWhisper,
+                feature_normalized_model: true,
+                ..CaptureConfig::default()
+            };
+            let prepared = crate::audio::AudioSnapshot::for_test(samples, config)
+                .prepare()
+                .unwrap();
+            match Segmentation::default().plan(&prepared) {
+                Decision::Decode {
+                    endpoint,
+                    voiced_until,
+                    ..
+                } => {
+                    assert!(endpoint, "noise {noise_rms}");
+                    assert!(voiced_until >= Duration::from_millis(1_200));
+                    assert!(voiced_until <= Duration::from_millis(1_340));
+                }
+                _ => panic!("expected an endpoint in noise {noise_rms}"),
+            }
+            assert!(trailing_quiet(&prepared) >= Duration::from_millis(860));
+        }
     }
 
     #[test]
