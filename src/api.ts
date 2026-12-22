@@ -114,7 +114,7 @@ export const defaultSettings: Settings = {
   noiseSuppression: "medium",
   inputGainPercent: 100,
   automaticGain: true,
-  quietMode: false,
+  quietMode: true,
   modelId: null,
   modelQuantization: "4bit",
   asrBackend: "faster-whisper",
@@ -147,12 +147,12 @@ export const defaultSettings: Settings = {
 };
 
 // Settings from an older backend can lack keys added later; those take their
-// defaults, and quiet mode stays off unless it was explicitly turned on.
+// defaults, and quiet mode stays on unless it was explicitly turned off.
 export function normalizeSettings(settings: Partial<Settings> | Settings): Settings {
   return {
     ...defaultSettings,
     ...settings,
-    quietMode: typeof settings.quietMode === "boolean" ? settings.quietMode : false,
+    quietMode: typeof settings.quietMode === "boolean" ? settings.quietMode : true,
   };
 }
 

@@ -60,7 +60,35 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         apply: migrate_v9_capture_spool_imports,
         min_reader_version: 1,
     },
+    Migration {
+        apply: migrate_v10_standard_quiet_mode,
+        min_reader_version: 1,
+    },
 ];
+
+/// Version 10: quiet mode became the standard processing. Every settings save
+/// stored the earlier default `false`, so a stored `false` is not a choice to
+/// keep; one made after this step is. The row before it is backed up.
+fn migrate_v10_standard_quiet_mode(connection: &Connection) -> Result<(), StorageError> {
+    const STORED_OFF: &str = "key = 'app_settings'
+         AND CASE WHEN json_valid(value) THEN json_type(value, '$.quietMode') END = 'false'";
+    connection.execute(
+        &format!(
+            "INSERT INTO settings_backups(key, value, reason, created_at)
+             SELECT key, value, 'standard_quiet_mode', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             FROM settings WHERE {STORED_OFF}"
+        ),
+        [],
+    )?;
+    connection.execute(
+        &format!(
+            "UPDATE settings SET value = json_set(value, '$.quietMode', json('true'))
+             WHERE {STORED_OFF}"
+        ),
+        [],
+    )?;
+    Ok(())
+}
 
 fn migrate_v9_capture_spool_imports(connection: &Connection) -> Result<(), StorageError> {
     connection.execute_batch(
@@ -434,6 +462,53 @@ fn migrate_v2_settings_backups(connection: &Connection) -> Result<(), StorageErr
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+
+    #[test]
+    fn a_stored_quiet_mode_default_turns_on_once() {
+        for (stored, expected, backups) in [
+            (
+                r#"{"theme":"dark","quietMode":false,"unknown":1.50}"#,
+                r#"{"theme":"dark","quietMode":true,"unknown":1.50}"#,
+                1,
+            ),
+            (r#"{"quietMode":true}"#, r#"{"quietMode":true}"#, 0),
+            (r#"{"theme":"dark"}"#, r#"{"theme":"dark"}"#, 0),
+            (r#"{"quietMode":"no"}"#, r#"{"quietMode":"no"}"#, 0),
+            ("{damaged", "{damaged", 0),
+        ] {
+            let mut connection = Connection::open_in_memory().unwrap();
+            run_migrations(&mut connection, &MIGRATIONS[..9]).unwrap();
+            let save = |connection: &Connection, value: &str| {
+                connection
+                    .execute(
+                        "INSERT OR REPLACE INTO settings(key, value, updated_at)
+                         VALUES ('app_settings', ?1, '2026-12-22')",
+                        [value],
+                    )
+                    .unwrap();
+            };
+            let read = |connection: &Connection, sql: &str| -> String {
+                connection.query_row(sql, [], |row| row.get(0)).unwrap()
+            };
+            const VALUE: &str = "SELECT value FROM settings WHERE key = 'app_settings'";
+            save(&connection, stored);
+            run_migrations(&mut connection, MIGRATIONS).unwrap();
+            assert_eq!(read(&connection, VALUE), expected);
+            let kept: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM settings_backups
+                     WHERE reason = 'standard_quiet_mode' AND value = ?1",
+                    [stored],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(kept, backups, "{stored}");
+            // Turning it off afterwards is a choice and stays.
+            save(&connection, r#"{"quietMode":false}"#);
+            run_migrations(&mut connection, MIGRATIONS).unwrap();
+            assert_eq!(read(&connection, VALUE), r#"{"quietMode":false}"#);
+        }
+    }
 
     #[test]
     fn legacy_and_text_quality_databases_gain_nullable_smart_spans_without_data_loss() {

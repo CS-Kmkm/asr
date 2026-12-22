@@ -4951,22 +4951,22 @@ mod tests {
     }
 
     #[test]
-    fn quiet_mode_defaults_off_and_an_unreadable_value_repairs_only_itself() {
+    fn quiet_mode_defaults_on_and_an_unreadable_value_repairs_only_itself() {
         let mut saved = serde_json::to_value(Settings::default()).unwrap();
         saved["automaticGain"] = serde_json::json!(false);
         saved["inputGainPercent"] = serde_json::json!(150);
         saved.as_object_mut().unwrap().remove("quietMode");
         let old = load_settings(&saved.to_string());
-        assert!(!old.settings.quiet_mode);
+        assert!(old.settings.quiet_mode);
         assert!(old.repairs.is_empty());
-        saved["quietMode"] = serde_json::json!(true);
-        let enabled = load_settings(&saved.to_string());
-        assert!(enabled.settings.quiet_mode);
-        assert!(enabled.repairs.is_empty());
+        saved["quietMode"] = serde_json::json!(false);
+        let disabled = load_settings(&saved.to_string());
+        assert!(!disabled.settings.quiet_mode);
+        assert!(disabled.repairs.is_empty());
         for unreadable in [serde_json::json!(1), serde_json::json!("yes")] {
             saved["quietMode"] = unreadable;
             let repaired = load_settings(&saved.to_string());
-            assert!(!repaired.settings.quiet_mode);
+            assert!(repaired.settings.quiet_mode);
             assert!(!repaired.settings.automatic_gain);
             assert_eq!(repaired.settings.input_gain_percent, 150);
             assert_eq!(repaired.repairs.fields(), vec!["quietMode".to_owned()]);

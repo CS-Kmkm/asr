@@ -33,7 +33,7 @@ test("Japanese safety summaries remain readable beside their controls", () => {
 
 test("the Japanese quiet/whisper mode summary remains readable beside its control", () => {
   render(<I18nProvider language="ja"><SettingsPage section="input" settings={defaultSettings} devices={[]} recording={false} onSave={vi.fn()} /></I18nProvider>);
-  const summary = screen.getByText("小声や囁き声向けに、ゲイン・ノイズ抑制・発話検出をローカルで調整します。オフでは通常モードのままです。騒がしい場所では息や衣擦れの音を拾いやすくなります。");
+  const summary = screen.getByText("通常の声から小声・囁き声まで、ゲイン・ノイズ抑制・発話検出をローカルで調整します。既定でオンです。騒がしい場所で雑音を拾う場合や、ごく短い発話が認識されない場合は、オフにすると従来の通常モードに戻ります。");
   expect(summary.closest("details, .sr-only")).toBeNull();
   expect(summary.closest(".setting-row")?.contains(screen.getByRole("switch", { name: "小声・囁きモード" }))).toBe(true);
 });

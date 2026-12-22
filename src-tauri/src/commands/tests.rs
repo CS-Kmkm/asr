@@ -1819,14 +1819,13 @@ fn capture_rate_matches_the_local_decoder() {
 }
 
 #[test]
-fn quiet_mode_selects_the_quiet_whisper_processing_profile() {
-    let normal = capture_config(&Settings::default());
-    assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
-    let settings = Settings {
-        quiet_mode: true,
+fn quiet_whisper_is_the_standard_profile_and_turning_it_off_selects_normal() {
+    let quiet = capture_config(&Settings::default());
+    let normal = capture_config(&Settings {
+        quiet_mode: false,
         ..Settings::default()
-    };
-    let quiet = capture_config(&settings);
+    });
+    assert_eq!(normal.processing_profile, AudioProcessingProfile::Normal);
     assert_eq!(
         quiet.processing_profile,
         AudioProcessingProfile::QuietWhisper
@@ -1867,19 +1866,19 @@ fn capture_config_knows_models_that_normalize_their_features() {
 #[test]
 fn quiet_mode_patches_merge_without_restarting_or_blocking_the_worker() {
     let previous = Settings::default();
-    let patch = serde_json::json!({ "quietMode": true });
+    let patch = serde_json::json!({ "quietMode": false });
     let next = apply_settings_patch(&previous, patch.as_object().unwrap().clone()).unwrap();
-    assert!(next.quiet_mode);
+    assert!(!next.quiet_mode);
     assert_eq!(
         Settings {
-            quiet_mode: false,
+            quiet_mode: true,
             ..next.clone()
         },
         previous
     );
-    let back = serde_json::json!({ "quietMode": false });
+    let back = serde_json::json!({ "quietMode": true });
     assert!(
-        !apply_settings_patch(&next, back.as_object().unwrap().clone())
+        apply_settings_patch(&next, back.as_object().unwrap().clone())
             .unwrap()
             .quiet_mode
     );

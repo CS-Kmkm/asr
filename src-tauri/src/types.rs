@@ -173,10 +173,10 @@ pub struct Settings {
     pub input_gain_percent: u16,
     #[serde(default = "default_automatic_gain")]
     pub automatic_gain: bool,
-    /// Opt-in quiet/whisper capture profile: percentile noise floor, gentle
-    /// noise suppression, SNR-capped extended gain and a whisper-aware VAD.
-    /// Off by default, which keeps the normal DSP and energy VAD unchanged.
-    #[serde(default)]
+    /// The standard capture processing (QuietWhisper v2), which covers normal,
+    /// quiet and whispered speech. Off falls back to the earlier normal DSP
+    /// and energy VAD.
+    #[serde(default = "default_quiet_mode")]
     pub quiet_mode: bool,
     pub model_id: Option<String>,
     #[serde(default = "default_model_quantization")]
@@ -514,6 +514,10 @@ fn default_automatic_gain() -> bool {
     true
 }
 
+fn default_quiet_mode() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let ui_language = default_ui_language();
@@ -553,7 +557,7 @@ impl Default for Settings {
             noise_suppression: default_noise_suppression(),
             input_gain_percent: default_input_gain_percent(),
             automatic_gain: default_automatic_gain(),
-            quiet_mode: false,
+            quiet_mode: default_quiet_mode(),
             model_id: model_id.map(Into::into),
             model_quantization: model_quantization.into(),
             asr_backend: asr_backend.into(),
@@ -967,22 +971,22 @@ mod tests {
     }
 
     #[test]
-    fn quiet_mode_is_opt_in_and_absent_from_legacy_settings() {
-        assert!(!Settings::default().quiet_mode);
+    fn quiet_mode_is_on_unless_it_was_turned_off() {
+        assert!(Settings::default().quiet_mode);
         let value = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(value["quietMode"], false);
+        assert_eq!(value["quietMode"], true);
         assert!(value.get("quiet_mode").is_none());
         let legacy: Settings = serde_json::from_str(
             r#"{"setupComplete": true, "deleteAudioAfterProcessing": true, "autoStart": false, "clipboardRestore": true, "modelId": null}"#,
         )
         .unwrap();
-        assert!(!legacy.quiet_mode);
-        let enabled: Settings = serde_json::from_str(
-            r#"{"setupComplete": true, "deleteAudioAfterProcessing": true, "autoStart": false, "clipboardRestore": true, "modelId": null, "quietMode": true}"#,
+        assert!(legacy.quiet_mode);
+        let disabled: Settings = serde_json::from_str(
+            r#"{"setupComplete": true, "deleteAudioAfterProcessing": true, "autoStart": false, "clipboardRestore": true, "modelId": null, "quietMode": false}"#,
         )
         .unwrap();
-        assert!(enabled.quiet_mode);
-        assert_eq!(serde_json::to_value(&enabled).unwrap()["quietMode"], true);
+        assert!(!disabled.quiet_mode);
+        assert_eq!(serde_json::to_value(&disabled).unwrap()["quietMode"], false);
     }
 
     #[test]

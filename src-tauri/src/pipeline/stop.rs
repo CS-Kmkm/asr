@@ -515,7 +515,6 @@ impl RecordingDriver for Desktop<'_> {
                 return Err(error);
             }
         };
-        let asr_ms = asr_started.elapsed().as_millis() as i64;
         let no_speech = asr::native::speech_gate::hears_no_speech(
             &settings,
             &artifact.path,
@@ -526,14 +525,10 @@ impl RecordingDriver for Desktop<'_> {
         .await;
         if services.lifecycle.is_cancelled(operation_id) {
             record_stop_timings();
+            report_temp_cleanup(app, &mut artifact_cleanup);
             emit_state(app, state, AppPhase::Idle, cancel_message);
             return Err(cancel_error.into());
         }
-        let _ = if services.lifecycle.is_dictation_test(operation_id) {
-            Ok(())
-        } else {
-            metrics.add_metric("asr", Some(&settings.asr_backend), Some(asr_ms), true, None)
-        };
         if no_speech {
             // The same outcome as a capture the energy gate rejects.
             trace.stage(TakeStage::Capture);
@@ -545,6 +540,12 @@ impl RecordingDriver for Desktop<'_> {
                 |copy| emit_state(app, state, AppPhase::Error, copy),
             ));
         }
+        let asr_ms = asr_started.elapsed().as_millis() as i64;
+        let _ = if services.lifecycle.is_dictation_test(operation_id) {
+            Ok(())
+        } else {
+            metrics.add_metric("asr", Some(&settings.asr_backend), Some(asr_ms), true, None)
+        };
         services
             .target
             .lock()

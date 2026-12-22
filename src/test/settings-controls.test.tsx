@@ -69,26 +69,26 @@ test("incremental final transcription is an opt-in for local speech backends onl
   expect(screen.queryByRole("switch", { name })).toBeNull();
 });
 
-test("Quiet / whisper mode is an opt-in shown off for legacy settings and fixed while recording", () => {
+test("Quiet / whisper mode is on by default and for legacy settings, can be turned off, and is fixed while recording", () => {
   const save = vi.fn();
   const name = "Quiet / whisper mode";
   const view = (settings: typeof defaultSettings, recording = false) => <I18nProvider language="en"><SettingsPage section="input" settings={settings} onSave={save} devices={[]} recording={recording} /></I18nProvider>;
   const quiet = () => screen.getByRole("switch", { name }) as HTMLButtonElement;
-  expect(defaultSettings.quietMode).toBe(false);
+  expect(defaultSettings.quietMode).toBe(true);
   const app = render(view(defaultSettings));
-  expect(quiet().getAttribute("aria-checked")).toBe("false");
+  expect(quiet().getAttribute("aria-checked")).toBe("true");
   expect(quiet().disabled).toBe(false);
   fireEvent.click(quiet());
-  expect(save).toHaveBeenLastCalledWith({ quietMode: true });
+  expect(save).toHaveBeenLastCalledWith({ quietMode: false });
   // Settings saved before quiet mode existed have no quietMode key.
   const legacy: Partial<typeof defaultSettings> = { ...defaultSettings };
   delete legacy.quietMode;
   app.rerender(view(legacy as typeof defaultSettings));
-  expect(quiet().getAttribute("aria-checked")).toBe("false");
-  app.rerender(view({ ...defaultSettings, quietMode: true }));
   expect(quiet().getAttribute("aria-checked")).toBe("true");
+  app.rerender(view({ ...defaultSettings, quietMode: false }));
+  expect(quiet().getAttribute("aria-checked")).toBe("false");
   fireEvent.click(quiet());
-  expect(save).toHaveBeenLastCalledWith({ quietMode: false });
+  expect(save).toHaveBeenLastCalledWith({ quietMode: true });
   app.rerender(view({ ...defaultSettings, quietMode: true }, true));
   expect(quiet().disabled).toBe(true);
   fireEvent.click(quiet());
@@ -104,7 +104,7 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   const view = (language: "en" | "ja") => <I18nProvider language={language}><SettingsPage section="input" settings={defaultSettings} onSave={vi.fn()} devices={[]} recording={false} /></I18nProvider>;
   const app = render(view("en"));
   expect(screen.getByRole("switch", { name: "Quiet / whisper mode" })).toBeTruthy();
-  expect(screen.getByText("Tunes gain, noise suppression and speech detection locally for quiet or whispered speech. Off leaves Normal mode unchanged. Noisy rooms may pick up breath or rustling.")).toBeTruthy();
+  expect(screen.getByText("Tunes gain, noise suppression and speech detection locally for normal, quiet and whispered speech. On by default. Turn it off to return to the earlier Normal mode if a noisy room is picked up or very short words are missed.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Help: Quiet / whisper mode" }));
   const help = screen.getByRole("tooltip").textContent;
   expect(help).toContain("if a cloud speech backend is selected, recordings accepted by this mode are sent to that provider as usual");
@@ -113,7 +113,7 @@ test("Quiet / whisper mode copy states local-only processing, unchanged Normal m
   app.unmount();
   render(view("ja"));
   expect(screen.getByRole("switch", { name: "小声・囁きモード" })).toBeTruthy();
-  expect(screen.getByText("小声や囁き声向けに、ゲイン・ノイズ抑制・発話検出をローカルで調整します。オフでは通常モードのままです。騒がしい場所では息や衣擦れの音を拾いやすくなります。")).toBeTruthy();
+  expect(screen.getByText("通常の声から小声・囁き声まで、ゲイン・ノイズ抑制・発話検出をローカルで調整します。既定でオンです。騒がしい場所で雑音を拾う場合や、ごく短い発話が認識されない場合は、オフにすると従来の通常モードに戻ります。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "ヘルプ: 小声・囁きモード" }));
   const jaHelp = screen.getByRole("tooltip").textContent;
   expect(jaHelp).toContain("クラウド音声認識バックエンドを選択している場合、このモードで検出された録音は通常どおりその送信先へ送られます。");
