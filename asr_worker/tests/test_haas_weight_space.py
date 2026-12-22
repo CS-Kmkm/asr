@@ -69,6 +69,11 @@ class WeightSpaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ws.encode_tensor(values, 2)
 
+    def test_low_mel_columns_are_the_inputs_centred_on_those_bins(self) -> None:
+        columns = self.ws.low_mel_columns(25)
+        self.assertEqual(len(columns), 4 * 256)
+        self.assertEqual(sorted(set((columns % 16).tolist())), [0, 1, 2, 3])
+
     def export(self, name: str = "sub.out.weight", output: str = "merged.gguf") -> Path:
         np, ws = self.np, self.ws
         rng = np.random.default_rng(0)

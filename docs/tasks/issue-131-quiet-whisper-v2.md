@@ -8,7 +8,10 @@ Haas-ja-v1.5 の重みへの直接介入が条件付きCERを改善するかを�
 **Scope**: `src-tauri/src/audio*`、`live_dictation/{segmentation,incremental}.rs`、`commands.rs::capture_config`、
 `scripts/whisper_dsp_research.py` と評価連携、重み介入スクリプト（新規）、関連テスト・文書。
 
-**Non-scope**: `Normal` プロファイルの挙動、既定モデル、UI。配布用の重みは作らない。
+**Non-scope**: `Normal` プロファイルの処理内容、既定モデル。配布用の重みは作らない。
+
+**既定の前処理（方針変更）**: v2 を全発話の標準前処理とする（`quietMode` の既定は `true`）。設定項目は残し、オフで従来の `Normal` に戻せる。
+旧版が既定値として保存した `false` は、データベース移行 v10 で一度だけ `true` にし、元の行を `settings_backups` に残す。移行後のオフは保持する。
 
 **Constraints**
 
@@ -95,19 +98,35 @@ Silero のファイルがない、検証に失敗した、起動に失敗した�
    満たさなければ不採用とし、`holdout` の結果から係数を選び直さない。
 5. 有効と判定しても既定モデルは変えない。JVS 由来の重みは個人のローカル利用に限る。
 
+### Part B① フロントエンドの閉形式整合（1回限り、実行前に凍結）
+
+1. `per_feature` 正規化の後段で、低域メルビン 0〜24 に対応する `encoder.pre_encode` 最終線形層（`sub.out`）の入力列だけを補正する。
+   畳み込みはメル軸で重みを共有するので、ビンごとに扱える最初の層がここである。
+2. クリーン音声の出力を目標に、クリーン・擬似囁き・雑音の入力から閉形式リッジで1回だけ解く（正則化 `0.1`、60バッチ、倍率 `1.0`）。
+3. v2 前段で `W0` と `dev` で1回だけ比べる。`jvs-quiet-noisy-dev-v1` または `jvs-whisper-dev-v1` の条件付きCERの発話単位95%信頼区間の
+   上限が0未満で、かつ `jvs-parallel-dev-v1` の点推定が `<= 0.00 pt` のときだけ「有効」とする。
+   それ以外なら重み介入は不要と確定して打ち切り、係数の再探索も `holdout` の評価もしない。
+
 ## Acceptance criteria
 
 1. タイト録音（無音5〜10%）・−58〜−51 dBFS 雑音・ライブ区間分割の回帰テストが Rust にある（`cargo test --lib`）。
 2. Python 参照実装と Rust が `docs/eval_set/whisper_dsp_golden_v2.json` で誤差 `1e-5` 以内、VAD 判定が一致する。
 3. 凍結 `holdout` で現行 `QuietWhisper` に対する条件付きCERと雑音下CERの差を paired bootstrap 95% CI で報告し、有意かどうかを判定する。
-   通常発話の悪化は `+0.50 pt` 以内。
+   通常発話の劣化は `ΔE2E <= 0.00 pt`（点推定）。
 4. `cargo clippy --all-targets -- -D warnings` と Python テストが通る。
 5. Issue が求める Gemini Neon による独立監査。
 
 ## Status
 
-- Part A: 実装済み（A5 を含む）。受け入れ条件1・2・4は達成。
-- 受け入れ条件3: 報告済み。標準 `holdout` 4層では有意な改善がなく、通常発話の悪化もない。タイト録音＋−51 dBFS では有意に改善した。
-- Part B: 判定基準4を満たさず不採用。既定の重みは変えない。
+- Part A: 実装済みで、標準の前処理に統合した。受け入れ条件1・2・4は達成。
+- 受け入れ条件3: **未達**。
+  - v1 比では、標準 `holdout` 4層に有意な改善がない（タイト録音＋−51 dBFS では有意）。
+  - 通常モード比では3層で有意に改善したが、`jvs-parallel-holdout-v1` が `+0.19 pt [−0.32, +1.02]`（改善4件、悪化2件）で、`<= 0.00 pt` を満たさない。
+    `dev` を1回確認し（`0.00 pt`、改善1件、悪化1件）、構造的な欠陥は見つからなかったので、`holdout` に合わせた調整はしない。
+- 基準の訂正: この契約は当初、指示の `<= 0.00 pt` を誤って `+0.50 pt` 以内としていた。Part B の判定基準4の `+0.50 pt` は、`holdout` を開く前に凍結した記録として残す。
+  `<= 0.00 pt` で判定しても、Part B が不採用であることは変わらない。
+- 事後確認（post-hoc）: 通常モードと v2 の比較は、`holdout` を開封した後に追加した。以後の `holdout` 再評価もすべて事後確認であり、未見データでの検証とは扱わない。
+- Part B①: `dev` で有意な改善がなく、不採用で打ち切り。Part B②: 不採用。**重み介入は不要と確定**し、既定の重みは変えない。
 - 結果と限界は[研究ノート9章](../whisper_speech_research.md#9-quietwhisper-v2-と-haas-ja-v15-重み空間介入131)。
-- 未完了: Gemini Neon による独立監査（受け入れ条件5）、Windows 実機での実マイク確認。
+- 受け入れ条件5: 完了（Antigravity 側のクリーンな読み取り専用 Gemini Neon High 監査官2名による独立監査で `BLOCKING` 0 件・`MAJOR` 0 件、軽微指摘4件を修正）。
+- 未完了: Windows 実機での実マイク確認。

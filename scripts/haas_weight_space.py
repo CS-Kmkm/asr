@@ -370,9 +370,20 @@ def batches(files: list[Path], size: int, seconds: float, rng: random.Random) ->
             yield torch.from_numpy(np.stack([item[s:s + length] for item, s in zip(group, starts)]))
 
 
+def low_mel_columns(bins: int) -> torch.Tensor:
+    """sub.out's inputs (256 channels x 16 positions, 8 bins apart) centred below mel bin ``bins``."""
+    position = torch.arange(4096) % 16
+    return torch.nonzero(position * 8 < bins)[:, 0]
+
+
 @torch.no_grad()
 def command_ridge(args: argparse.Namespace) -> None:
-    """min_W ||W h(degraded) - W0 h(clean)||^2 + ridge ||W - W0||^2, over sub.out's inputs."""
+    """min_W ||W h(degraded) - W0 h(clean)||^2 + ridge ||W - W0||^2, over sub.out's inputs.
+
+    ``--mel-bins N`` changes only the inputs centred on the lowest N mel bins:
+    the convolutions share weights across bins, so sub.out is the first place
+    after the per-feature normalization where bins can be told apart.
+    """
     torch.manual_seed(args.seed)
     model = Haas(Gguf(args.model), args.device)
     gram = torch.zeros(4097, 4097, dtype=torch.float64, device=args.device)
@@ -384,14 +395,19 @@ def command_ridge(args: argparse.Namespace) -> None:
         clean = next(stream).to(args.device)
         target = model.conv_features(model.features(clean)).flatten(0, 1).double()
         target = target @ weight[:, :-1].T + weight[:, -1]
-        for heard in (clean, degrade(clean, args.kind)):
+        kinds = ("whisper", "noisy") if args.kind == "both" else (args.kind,)
+        for heard in (clean, *(degrade(clean, kind) for kind in kinds)):
             h = model.conv_features(model.features(heard)).flatten(0, 1).double()
             h = torch.cat([h, torch.ones_like(h[:, :1])], 1)
             gram += h.T @ h
             cross += h.T @ (target - h @ weight.T)
             frames += len(h)
+    free = low_mel_columns(args.mel_bins).to(args.device) if args.mel_bins else torch.arange(4097, device=args.device)
+    gram, cross = gram[free][:, free], cross[free]
     scale = args.ridge * gram.diagonal().mean()
-    delta = torch.linalg.solve(gram + scale * torch.eye(4097, dtype=torch.float64, device=args.device), cross).T.float()
+    delta = torch.zeros_like(weight)
+    delta[:, free] = torch.linalg.solve(gram + scale * torch.eye(len(free), dtype=torch.float64, device=args.device), cross).T
+    delta = delta.float()
     print(f"{frames} frames, relative change {float(delta.norm() / weight.norm()):.4f}, {time.time() - started:.0f} s")
     publish(args.output, {"kind": args.kind, "method": "ridge", "args": {k: str(v) for k, v in vars(args).items()},
                           "delta": {"sub.out.weight": delta[:, :-1].cpu(), "sub.out.bias": delta[:, -1].cpu()}})
@@ -480,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
     verify.set_defaults(run=command_verify)
     for name, run in (("ridge", command_ridge), ("train", command_train)):
         sub = commands.add_parser(name)
-        sub.add_argument("--kind", choices=("whisper", "noisy"), required=True)
+        sub.add_argument("--kind", choices=("whisper", "noisy", "both") if name == "ridge" else ("whisper", "noisy"), required=True)
         sub.add_argument("--audio", action="append", required=True, help="folder of clean training WAVs; repeatable")
         sub.add_argument("--output", type=Path, required=True)
         sub.add_argument("--steps", type=int, default=600 if name == "train" else 60)
@@ -490,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.set_defaults(run=run)
         if name == "ridge":
             sub.add_argument("--ridge", type=float, default=0.1)
+            sub.add_argument("--mel-bins", type=int, default=0, help="change only the inputs of the lowest N mel bins (0: all)")
         else:
             sub.add_argument("--layers", type=int, default=12)
             sub.add_argument("--rank", type=int, default=16)

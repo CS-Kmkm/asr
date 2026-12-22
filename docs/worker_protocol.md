@@ -556,6 +556,7 @@ model-progress を発行する。これは Python の JSONL 通知ではない�
 | `gpu_oom` | backends.py(例外マッピング / mock) | CPUロード・CPU推論・CPU再試行以外の文脈で GPU メモリ不足を捕捉した。ホストの割り当て失敗は `cpu_oom`。load/transcribe両方で発生しうる。 |
 | `cpu_oom` | backends.py(ホストメモリの例外マッピング) | CPUロード・推論・再試行中のメモリ不足、または CUDA/VibeVoice を含む処理のホスト割り当て失敗を捕捉した。小さいモデルや他アプリの終了で再試行する。推論中なら短い録音も検討する。 |
 | `invalid_decode_profile` | backends.py(faster-whisper生成時) | 起動時の設定エラー。stderrへ案内し終了コード2で終了する。JSONL応答はない。ASR_WHISPER_DECODE_PROFILEにはstandard、fast、greedyのいずれかを指定する。 |
+| `invalid_decode_option` | backends.py(faster-whisper生成時) | 起動時の設定エラー。`invalid_decode_profile` と同じく終了する。ASR_WHISPER_NO_SPEECH_THRESHOLDは0〜1の数値、ASR_WHISPER_LOG_PROB_THRESHOLDは有限の数値、ASR_WHISPER_CONDITION_ON_PREVIOUS_TEXTは0・1・true・falseのいずれかを指定する。 |
 | `gpu_unsupported` | backends.py (`VibeVoiceBackend.load`) | CUDA GPUが利用不可、またはモデルがCUDAに配置されなかった(CPUフォールバック無効)。 |
 | `hf_auth_required` | backends.py(例外マッピング) | Hugging Faceのgatedモデル、無効なトークン、または401/403応答によりモデルを取得できない。 |
 | `hf_repository_unavailable` | backends.py(例外マッピング) | Hugging FaceのモデルIDが存在しない、またはprivateモデルへの読取権限がない。 |
