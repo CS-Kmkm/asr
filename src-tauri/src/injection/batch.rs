@@ -1,11 +1,15 @@
 use super::*;
 use tokio::sync::watch;
 
-const VERIFY_ATTEMPTS: usize = 50;
+/// Enough polls for their backoff to outlast `VERIFY_TIMEOUT`.
+const VERIFY_ATTEMPTS: usize = 105;
 const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GuardMoment {
+    /// The field is only about to be read. A full `BeforePaste` guard still
+    /// has to pass before anything is written, so IME and selection wait.
+    BeforeRead,
     BeforePaste,
     VerifyPaste,
     /// A queued paste can no longer be undone. An unavailable IME query on
@@ -15,6 +19,8 @@ enum GuardMoment {
 
 /// The ordered safety checks shared by insertion and its diagnostic report.
 /// Reading clipboard state and sending input remain outside this evaluator.
+/// The IME and selection follow the slower text read, so they are still fresh
+/// when a paste comes next: the backend does not query them again.
 fn evaluate_guard<B: Backend>(
     backend: &B,
     target: &TargetWindow,
@@ -27,7 +33,7 @@ fn evaluate_guard<B: Backend>(
         return Err(InsertionDetail::NoExternalTarget);
     }
     if let Some((monitor, checkpoint)) = activity {
-        let unchanged = if moment == GuardMoment::BeforePaste {
+        let unchanged = if matches!(moment, GuardMoment::BeforeRead | GuardMoment::BeforePaste) {
             monitor.unchanged_since(checkpoint)
         } else {
             monitor.unchanged_since_injected_paste(checkpoint)
@@ -44,6 +50,16 @@ fn evaluate_guard<B: Backend>(
             }
             _ => InsertionDetail::TargetChanged,
         })?;
+    if moment == GuardMoment::BeforeRead {
+        return Ok(());
+    }
+    if let Some(expected) = expected {
+        match backend.target_text(target) {
+            Ok(actual) if actual.same_content(expected) => {}
+            Ok(_) => return Err(InsertionDetail::TargetChanged),
+            Err(_) => return Err(InsertionDetail::TargetUnreadable),
+        }
+    }
     match backend.ime_composition_active(target) {
         Ok(Some(true)) => return Err(InsertionDetail::ImeActive),
         Ok(active) if !policy.permits_ime(active) => return Err(InsertionDetail::ImeUnknown),
@@ -57,13 +73,6 @@ fn evaluate_guard<B: Backend>(
             Ok(true) => {}
             Ok(false) => return Err(InsertionDetail::SelectionActive),
             Err(_) => return Err(InsertionDetail::SelectionUnknown),
-        }
-    }
-    if let Some(expected) = expected {
-        match backend.target_text(target) {
-            Ok(actual) if actual.same_content(expected) => {}
-            Ok(_) => return Err(InsertionDetail::TargetChanged),
-            Err(_) => return Err(InsertionDetail::TargetUnreadable),
         }
     }
     Ok(())
@@ -390,7 +399,7 @@ fn select_verified<B: Backend>(
                 break;
             }
             if attempt > 0 {
-                backend.wait_for_target();
+                backend.wait_for_target(attempt);
             }
             if Instant::now() >= deadline
                 || !safe(backend, target, activity, SafetyPolicy::Destructive)
@@ -617,7 +626,7 @@ fn paste<B: Backend>(
         }
         return clipboard.declined(text, Some(sequence));
     }
-    if !backend.paste(target, policy, sequence).unwrap_or(false) {
+    if !backend.paste(target, sequence).unwrap_or(false) {
         return clipboard.declined(text, Some(sequence));
     }
     clipboard.keep();
@@ -668,7 +677,7 @@ fn verify_paste<B: Backend>(
                 break;
             }
             if attempt > 0 {
-                backend.wait_for_target();
+                backend.wait_for_target(attempt);
             }
             if Instant::now() >= deadline
                 || cancel.is_some_and(|receiver| *receiver.borrow())
@@ -724,12 +733,14 @@ fn verify_paste<B: Backend>(
     })
 }
 
+/// `check_again` must be the full before-paste guard. It runs after the
+/// clipboard write, and the backend does not repeat its IME and selection
+/// checks.
 fn paste_unverified<B: Backend>(
     backend: &B,
     clipboard: &mut UserClipboard<'_, B>,
     text: &str,
     target: &TargetWindow,
-    policy: SafetyPolicy,
     check_again: impl Fn() -> bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<InsertResult, InjectionError> {
@@ -740,7 +751,7 @@ fn paste_unverified<B: Backend>(
     }
     if check_again()
         && backend
-            .paste_with_receipt(target, policy, sequence, clipboard.receipt.as_deref())
+            .paste_with_receipt(target, sequence, clipboard.receipt.as_deref())
             .unwrap_or(false)
     {
         clipboard.keep();
@@ -772,8 +783,7 @@ pub(super) fn insert<B: Backend>(
             &mut clipboard,
             text,
             target,
-            SafetyPolicy::Additive,
-            || true,
+            || safe(backend, target, None, SafetyPolicy::Additive),
             || false,
         );
     };
@@ -835,7 +845,14 @@ pub(super) fn insert_final<B: Backend>(
     if cancelled() {
         return Err(InjectionError::Cancelled);
     }
-    if !safe(backend, target, Some((monitor, checkpoint)), policy) {
+    let activity = Some((monitor, checkpoint));
+    // `paste` runs the full guard itself right after a successful read.
+    let entry = if terminal {
+        GuardMoment::BeforePaste
+    } else {
+        GuardMoment::BeforeRead
+    };
+    if evaluate_guard(backend, target, activity, policy, entry, None).is_err() {
         if cancelled() {
             return Err(InjectionError::Cancelled);
         }
@@ -848,16 +865,18 @@ pub(super) fn insert_final<B: Backend>(
         if cancelled() {
             return Err(InjectionError::Cancelled);
         }
-        if allow_unverified {
+        if allow_unverified && (terminal || safe(backend, target, activity, policy)) {
             return paste_unverified(
                 backend,
                 &mut clipboard,
                 text,
                 target,
-                policy,
-                || safe(backend, target, Some((monitor, checkpoint)), policy),
+                || safe(backend, target, activity, policy),
                 cancelled,
             );
+        }
+        if cancelled() {
+            return Err(InjectionError::Cancelled);
         }
         return clipboard.copy(text);
     };
@@ -867,7 +886,7 @@ pub(super) fn insert_final<B: Backend>(
         text,
         target,
         &before,
-        Some((monitor, checkpoint)),
+        activity,
         policy,
         Some(cancel),
     )
@@ -1353,7 +1372,7 @@ pub(super) fn retract<B: Backend>(
                 break;
             }
             if attempt > 0 {
-                backend.wait_for_target();
+                backend.wait_for_target(attempt);
             }
             if Instant::now() >= deadline
                 || !safe(
@@ -1841,6 +1860,7 @@ pub(super) mod tests {
         terminal_read: Option<bool>,
         pub(crate) ime: Cell<Option<bool>>,
         ime_query_fails: Cell<bool>,
+        ime_reads: Cell<usize>,
         snapshot_error: RefCell<Option<InjectionError>>,
         restore_fails: Cell<bool>,
         /// The write empties the clipboard, then fails.
@@ -1861,6 +1881,7 @@ pub(super) mod tests {
         probe_state: RefCell<Option<TextProbe>>,
         probe_fails: Cell<bool>,
         selection_readable: Cell<bool>,
+        selection_reads: Cell<usize>,
         paste_accepted: Cell<bool>,
         pending: RefCell<Option<String>>,
         pending_selection: RefCell<Option<TargetText>>,
@@ -1872,6 +1893,9 @@ pub(super) mod tests {
         exclusions: RefCell<Vec<ClipboardExclusion>>,
         settle_after: usize,
         waits: Cell<usize>,
+        wait_attempts: RefCell<Vec<usize>>,
+        /// Runs on every wait, as the target changing between two polls.
+        on_wait: Option<MockHook>,
         wait_delay: std::time::Duration,
         change_clipboard_on_paste: bool,
         change_identity_on_paste: bool,
@@ -1910,6 +1934,7 @@ pub(super) mod tests {
                 terminal_read: None,
                 ime: Cell::new(Some(false)),
                 ime_query_fails: Cell::new(false),
+                ime_reads: Cell::new(0),
                 snapshot_error: RefCell::new(None),
                 restore_fails: Cell::new(false),
                 write_fails_after_empty: Cell::new(false),
@@ -1924,6 +1949,7 @@ pub(super) mod tests {
                 probe_state: RefCell::new(None),
                 probe_fails: Cell::new(false),
                 selection_readable: Cell::new(true),
+                selection_reads: Cell::new(0),
                 paste_accepted: Cell::new(true),
                 pending: RefCell::new(None),
                 pending_selection: RefCell::new(None),
@@ -1935,6 +1961,8 @@ pub(super) mod tests {
                 exclusions: RefCell::new(Vec::new()),
                 settle_after: 0,
                 waits: Cell::new(0),
+                wait_attempts: RefCell::new(Vec::new()),
+                on_wait: None,
                 wait_delay: std::time::Duration::ZERO,
                 change_clipboard_on_paste: false,
                 change_identity_on_paste: false,
@@ -2042,6 +2070,7 @@ pub(super) mod tests {
             }
         }
         fn ime_composition_active(&self, _: &TargetWindow) -> Result<Option<bool>, InjectionError> {
+            self.ime_reads.set(self.ime_reads.get() + 1);
             if self.ime_query_fails.get() {
                 return Err(InjectionError::BackendFailure(
                     "failed to query IME composition",
@@ -2074,6 +2103,7 @@ pub(super) mod tests {
             }
         }
         fn selection_is_empty(&self, _: &TargetWindow) -> Result<bool, InjectionError> {
+            self.selection_reads.set(self.selection_reads.get() + 1);
             if self.selection_readable.get() {
                 Ok(self.text.borrow().selected.is_empty() && !self.object_selected.get())
             } else {
@@ -2190,12 +2220,7 @@ pub(super) mod tests {
             *self.clipboard.borrow_mut() = snapshot;
             Ok(true)
         }
-        fn paste(
-            &self,
-            _: &TargetWindow,
-            _: SafetyPolicy,
-            sequence: u32,
-        ) -> Result<bool, InjectionError> {
+        fn paste(&self, _: &TargetWindow, sequence: u32) -> Result<bool, InjectionError> {
             if self.clipboard_sequence() != sequence {
                 return Ok(false);
             }
@@ -2246,7 +2271,8 @@ pub(super) mod tests {
         fn clipboard_not_restored(&self) {
             self.not_restored.set(self.not_restored.get() + 1);
         }
-        fn wait_for_target(&self) {
+        fn wait_for_target(&self, attempt: usize) {
+            self.wait_attempts.borrow_mut().push(attempt);
             if !self.wait_delay.is_zero() {
                 std::thread::sleep(self.wait_delay);
             }
@@ -2260,6 +2286,9 @@ pub(super) mod tests {
                 if self.selection_waits.get() == self.selection_settle_after {
                     *self.text.borrow_mut() = self.pending_selection.borrow_mut().take().unwrap();
                 }
+            }
+            if let Some(on_wait) = &self.on_wait {
+                on_wait(self);
             }
             self.waits.set(self.waits.get() + 1);
             if self.waits.get() == self.settle_after {
@@ -3615,6 +3644,174 @@ pub(super) mod tests {
         assert!(backend.text_reads.get() <= 1);
         assert_eq!(calls(&backend, "paste"), 0);
         assert!(!backend.calls.borrow().contains(&"restore"));
+    }
+
+    #[test]
+    fn poll_backoff_outlasts_the_verification_timeout_and_advances_each_poll() {
+        let total: std::time::Duration = (1..=VERIFY_ATTEMPTS)
+            .map(crate::injection::poll_backoff)
+            .sum();
+        assert!(total >= VERIFY_TIMEOUT, "{total:?}");
+        let mut backend = MockBackend::new();
+        backend.settle_after = 5;
+        assert_eq!(
+            insert(&backend, InjectionOptions::default(), "batch", &target()).unwrap(),
+            InsertResult::ClipboardPaste
+        );
+        assert_eq!(*backend.wait_attempts.borrow(), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn verification_polls_until_its_deadline_and_no_longer() {
+        let mut backend = MockBackend::new();
+        backend.wait_delay = std::time::Duration::from_millis(5);
+        let before = backend.text.borrow().clone();
+        let deadline = Instant::now() + std::time::Duration::from_millis(60);
+        assert!(!verify_paste(
+            &backend,
+            &target(),
+            &before,
+            "novel text",
+            None,
+            SafetyPolicy::Additive,
+            None,
+            deadline
+        ));
+        assert!(Instant::now() >= deadline);
+        assert!(backend.waits.get() < VERIFY_ATTEMPTS);
+    }
+
+    #[test]
+    fn verification_stops_at_the_first_poll_after_a_cancel_or_failed_guard() {
+        for change in ["cancel", "input", "focus", "ime"] {
+            let mut backend = MockBackend::new();
+            let before = backend.text.borrow().clone();
+            let monitor = std::sync::Arc::new(monitor());
+            let checkpoint = monitor.checkpoint().unwrap();
+            let (sender, cancel) = watch::channel(false);
+            let observed = std::sync::Arc::clone(&monitor);
+            backend.on_wait = Some(Box::new(move |backend| {
+                if backend.waits.get() < 2 {
+                    return;
+                }
+                match change {
+                    "cancel" => {
+                        sender.send_replace(true);
+                    }
+                    "input" => observed.test_record_input(),
+                    "focus" => backend.target_valid.set(false),
+                    "ime" => backend.ime.set(Some(true)),
+                    _ => unreachable!(),
+                }
+                // The edit lands together with the change, too late to count.
+                let edited = backend.text.borrow().replaced_with("novel text");
+                *backend.text.borrow_mut() = edited;
+            }));
+            assert!(
+                !verify_paste(
+                    &backend,
+                    &target(),
+                    &before,
+                    "novel text",
+                    Some((&monitor, checkpoint)),
+                    SafetyPolicy::Additive,
+                    Some(&cancel),
+                    Instant::now() + VERIFY_TIMEOUT,
+                ),
+                "{change}"
+            );
+            assert_eq!(backend.waits.get(), 3, "{change}");
+            assert_eq!(backend.text_reads.get(), 3, "{change}");
+        }
+    }
+
+    fn insert_after_input(backend: &MockBackend) -> Result<InsertResult, InjectionError> {
+        let monitor = monitor();
+        let (_sender, cancel) = watch::channel(false);
+        insert_final(
+            backend,
+            InjectionOptions::default(),
+            "new",
+            &target(),
+            &monitor,
+            monitor.checkpoint().unwrap(),
+            &cancel,
+            FinalGuard::AfterInput,
+        )
+    }
+
+    #[test]
+    fn a_final_paste_checks_ime_and_selection_once_on_each_side_of_the_write() {
+        let mut backend = MockBackend::new();
+        let at_write = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
+        let seen = std::sync::Arc::clone(&at_write);
+        backend.on_clipboard_write = Some(Box::new(move |backend| {
+            *seen.lock().unwrap() = (backend.ime_reads.get(), backend.selection_reads.get());
+        }));
+        assert_eq!(
+            insert_after_input(&backend),
+            Ok(InsertResult::ClipboardPaste)
+        );
+        assert_eq!(*at_write.lock().unwrap(), (1, 1));
+        assert_eq!(backend.selection_reads.get(), 2);
+        // Verification checks the IME once more, after the paste.
+        assert_eq!(backend.ime_reads.get(), 3);
+    }
+
+    #[test]
+    fn a_change_during_any_text_read_before_the_paste_still_blocks_it() {
+        // Reads: the baseline, then one per guard around the clipboard write.
+        for change in ["ime_active", "ime_unknown", "selection"] {
+            for read in 1..=3 {
+                let backend = MockBackend::new();
+                backend.set_on_read_action(move |backend| {
+                    if backend.text_reads.get() == read {
+                        match change {
+                            "ime_active" => backend.ime.set(Some(true)),
+                            "ime_unknown" => backend.ime.set(None),
+                            "selection" => backend.object_selected.set(true),
+                            _ => unreachable!(),
+                        }
+                    }
+                });
+                assert_eq!(
+                    insert_after_input(&backend),
+                    Ok(InsertResult::ClipboardOnly),
+                    "{change} at read {read}"
+                );
+                assert_eq!(calls(&backend, "paste"), 0, "{change} at read {read}");
+                assert_eq!(calls(&backend, "write"), 1, "{change} at read {read}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreadable_field_is_fully_guarded_around_the_clipboard_write() {
+        for change in ["ime", "selection"] {
+            for after_write in [false, true] {
+                let mut backend = MockBackend::new();
+                backend.text_readable.set(false);
+                let apply = move |backend: &MockBackend| match change {
+                    "ime" => backend.ime.set(Some(true)),
+                    _ => backend.object_selected.set(true),
+                };
+                if after_write {
+                    backend.on_clipboard_write = Some(Box::new(apply));
+                } else {
+                    apply(&backend);
+                }
+                assert_eq!(
+                    insert_after_input(&backend),
+                    Ok(InsertResult::ClipboardOnly),
+                    "{change}, after write: {after_write}"
+                );
+                assert_eq!(
+                    *backend.calls.borrow(),
+                    ["write"],
+                    "{change}, after write: {after_write}"
+                );
+            }
+        }
     }
 
     #[test]
