@@ -87,6 +87,7 @@ SMOKE_FREQ_HZ = 440.0
 FRONT_ENDS = [
     "none", "normal", "ablation_a_agc", "ablation_b_vad", "quiet_whisper",
     "quiet_whisper_tilt_lowboost", "quiet_whisper_preemph",
+    "quiet_whisper_v2", "quiet_whisper_v2_gated",
 ]
 # Telemetry each front-end sample record carries.
 FRONT_END_FIELDS = (

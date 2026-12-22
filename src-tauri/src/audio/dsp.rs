@@ -7,20 +7,26 @@ use std::time::Duration;
 
 /// Frame length of the quiet profile's noise-floor estimate.
 const QUIET_NOISE_FRAME: Duration = Duration::from_millis(20);
-/// Percentile of all frame levels taken as the quiet profile's noise floor;
-/// unlike a VAD-silent median it exists even when every frame is quiet.
-pub(super) const QUIET_NOISE_PERCENTILE: usize = 15;
+/// Consecutive frames averaged into one candidate of the noise floor: long
+/// enough that a single weak frame does not define it.
+const FLOOR_WINDOW_FRAMES: usize = 5;
+/// Lowest noise floor; leading frames below it are digital silence that a
+/// starting device delivered, not room noise.
+const MINIMUM_NOISE_FLOOR: f32 = 1e-5;
 /// The quiet profile's noise gate opens at this multiple of the noise floor
 /// and never attenuates below `QUIET_NS_MINIMUM_GAIN`, so soft consonants
 /// near the floor survive.
 const QUIET_NS_STRENGTH: f32 = 1.6;
 const QUIET_NS_MINIMUM_GAIN: f32 = 0.70;
-/// Speech target and gain ceiling of the quiet profile's automatic gain.
+/// Speech target and gain range of the quiet profile's automatic gain.
 const QUIET_TARGET_RMS: f32 = 0.08;
+const QUIET_MIN_GAIN: f32 = 0.5;
 const QUIET_MAX_GAIN: f32 = 16.0;
-/// Highest level automatic gain may raise the noise floor to: below the
-/// whisper-aware VAD's full-band threshold, so stationary noise stays silent.
-const QUIET_MAX_BOOSTED_NOISE_RMS: f32 = 0.002_8;
+/// Highest output peak automatic gain may produce, below `soft_limit`'s knee.
+const QUIET_PEAK_CEILING: f32 = 0.9;
+/// Upper bound of the high-passed peak of full-scale input: the filter's
+/// absolute impulse response sums to less than 2.
+const HIGH_PASSED_FULL_SCALE: f32 = 2.0;
 
 /// Continuous linear resampling uses absolute rational positions, so neither
 /// chunk boundaries nor different microphone rates duplicate/drop samples.
@@ -181,21 +187,16 @@ fn enhance_normal(
     (noise_floor, automatic_gain)
 }
 
-/// The quiet/whisper profile: a percentile noise floor, gentle stationary
-/// noise suppression, and automatic gain extended to 16x but capped so the
-/// noise floor is never raised to a level the whisper-aware VAD calls voice.
+/// The quiet/whisper profile: a minimum-statistics noise floor, an optional
+/// gentle noise gate, and automatic gain up to 16x limited only by peak
+/// headroom. Amplified room noise is left to the noise-relative VAD.
 fn enhance_quiet_whisper(
     samples: &mut [f32],
     sample_rate: u32,
     config: AudioEnhancementConfig,
 ) -> (Option<f32>, f32) {
     let mut sum_sq = sanitize_and_high_pass(samples, sample_rate);
-    let noise_floor = percentile_noise_floor(
-        samples,
-        sample_rate,
-        QUIET_NOISE_FRAME,
-        QUIET_NOISE_PERCENTILE,
-    );
+    let noise_floor = minimum_statistics_floor(samples, sample_rate);
     if config.noise_suppression != NoiseSuppressionLevel::Off {
         sum_sq = apply_noise_gate(
             samples,
@@ -207,14 +208,17 @@ fn enhance_quiet_whisper(
 
     let measured_rms = (sum_sq / samples.len() as f64).sqrt() as f32;
     let automatic_gain = if config.automatic_gain && measured_rms > 0.000_1 {
-        // Cap combined (manual * automatic) amplification so stationary noise
-        // stays below DualFeatureVad::FULLBAND_RMS even when manual input gain
-        // is raised above 100%, while keeping the attenuation floor at 0.5x.
-        let manual_boost = config.gain.max(1.0);
-        let combined_cap =
-            QUIET_MAX_GAIN.min(1.0f32.max(QUIET_MAX_BOOSTED_NOISE_RMS / noise_floor.max(1e-9)));
-        let effective_max_gain = (combined_cap / manual_boost).max(0.5);
-        (QUIET_TARGET_RMS / measured_rms).clamp(0.5, effective_max_gain)
+        let gain = (QUIET_TARGET_RMS / measured_rms).clamp(QUIET_MIN_GAIN, QUIET_MAX_GAIN);
+        let peak = samples
+            .iter()
+            .filter(|sample| sample.is_finite())
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let manual_peak = config.gain * peak;
+        if manual_peak * gain > QUIET_PEAK_CEILING {
+            QUIET_PEAK_CEILING / manual_peak
+        } else {
+            gain
+        }
     } else {
         1.0
     };
@@ -230,13 +234,20 @@ fn apply_gain(samples: &mut [f32], gain: f32) {
 }
 
 /// Lowest gain `enhance_audio_for_profile` can apply to any frame: automatic
-/// gain is clamped to at least 0.5 and noise suppression never attenuates a
-/// frame below its level's minimum gain.
+/// gain is clamped to at least 0.5 (the quiet profile's peak headroom can
+/// push the combined gain further down) and noise suppression never
+/// attenuates a frame below its level's minimum gain.
 fn minimum_enhancement_gain(
     profile: AudioProcessingProfile,
     config: AudioEnhancementConfig,
 ) -> f32 {
-    let automatic = if config.automatic_gain { 0.5 } else { 1.0 };
+    let amplification = match (config.automatic_gain, profile) {
+        (false, _) => config.gain,
+        (true, AudioProcessingProfile::Normal) => config.gain * 0.5,
+        (true, AudioProcessingProfile::QuietWhisper) => {
+            (config.gain * QUIET_MIN_GAIN).min(QUIET_PEAK_CEILING / HIGH_PASSED_FULL_SCALE)
+        }
+    };
     let suppression = match (profile, config.noise_suppression) {
         (_, NoiseSuppressionLevel::Off) => 1.0,
         (AudioProcessingProfile::QuietWhisper, _) => QUIET_NS_MINIMUM_GAIN,
@@ -244,7 +255,7 @@ fn minimum_enhancement_gain(
         (AudioProcessingProfile::Normal, NoiseSuppressionLevel::Medium) => 0.2,
         (AudioProcessingProfile::Normal, NoiseSuppressionLevel::High) => 0.08,
     };
-    config.gain * automatic * suppression
+    amplification * suppression
 }
 
 /// Raw (pre-enhancement) frame RMS, after removing the frame's DC offset, at
@@ -253,7 +264,8 @@ fn minimum_enhancement_gain(
 /// whole-window gain and noise floor. The factor of two leaves room for the
 /// high-pass and anti-alias filters and for frame alignment. It is a cheap
 /// estimate for skipping work, never a substitute for analysing the
-/// enhanced audio.
+/// enhanced audio. The quiet profile's VAD also compares frames with the noise
+/// floor, so there the caller must additionally rule out stationary noise.
 pub(super) fn raw_voice_floor_for_profile(
     profile: AudioProcessingProfile,
     config: AudioEnhancementConfig,
@@ -307,25 +319,36 @@ fn silent_noise_floor(samples: &[f32], sample_rate: u32, vad: EnergyVadConfig) -
     Some((*median).max(0.000_5))
 }
 
-/// `levels[((len - 1) * percentile) / 100]` of the sorted RMS levels of all
-/// `frame_duration` frames, floored at 0.0002.
-pub(super) fn percentile_noise_floor(
-    samples: &[f32],
-    sample_rate: u32,
-    frame_duration: Duration,
-    percentile: usize,
-) -> f32 {
-    let frame_len = super::duration_to_samples(frame_duration, sample_rate).max(1);
+/// Noise floor of the complete `QUIET_NOISE_FRAME` frames of `samples`, or of
+/// all of them as one frame when they are shorter.
+fn minimum_statistics_floor(samples: &[f32], sample_rate: u32) -> f32 {
+    let frame_len = super::duration_to_samples(QUIET_NOISE_FRAME, sample_rate).max(1);
     let mut levels: Vec<f32> = samples
-        .chunks(frame_len)
+        .chunks_exact(frame_len)
         .map(|frame| meter(frame).rms)
         .collect();
     if levels.is_empty() {
-        return 0.000_2;
+        levels.push(meter(samples).rms);
     }
-    let index = (levels.len() - 1) * percentile / 100;
-    let (_, level, _) = levels.select_nth_unstable_by(index, f32::total_cmp);
-    (*level).max(0.000_2)
+    floor_of_levels(&levels)
+}
+
+/// The quietest mean power of `FLOOR_WINDOW_FRAMES` consecutive frame RMS
+/// `levels`, as RMS, ignoring leading digital silence. Unlike a percentile
+/// it does not rise when pauses are only a small part of the recording.
+pub(super) fn floor_of_levels(levels: &[f32]) -> f32 {
+    let Some(first) = levels.iter().position(|rms| *rms >= MINIMUM_NOISE_FLOOR) else {
+        return MINIMUM_NOISE_FLOOR;
+    };
+    let levels = &levels[first..];
+    let quietest = levels
+        .windows(FLOOR_WINDOW_FRAMES.min(levels.len()))
+        .map(|window| {
+            let power: f64 = window.iter().map(|rms| f64::from(*rms).powi(2)).sum();
+            power / window.len() as f64
+        })
+        .fold(f64::INFINITY, f64::min);
+    (quietest.sqrt() as f32).max(MINIMUM_NOISE_FLOOR)
 }
 
 /// Gates stationary noise around the VAD-silent noise floor. Returns the
@@ -644,28 +667,67 @@ mod tests {
             .collect()
     }
 
-    /// Enhancement and VAD exactly as `prepare_samples` and
-    /// `write_prepared_audio` run them, plus the enhancement telemetry.
+    /// 100 ms syllables of a 200 Hz voice with harmonics, 50 ms apart.
+    fn syllables(rate: u32, seconds: f32, rms: f32) -> Vec<f32> {
+        let mut samples = tone(rate, seconds, 200.0, rms);
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let t = i as f32 / rate as f32;
+            *sample += 0.5 * rms * (t * std::f32::consts::TAU * 400.0).sin();
+            if t % 0.15 >= 0.1 {
+                *sample = 0.0;
+            }
+        }
+        samples
+    }
+
+    fn mix(mut samples: Vec<f32>, noise: &[f32]) -> Vec<f32> {
+        for (sample, noise) in samples.iter_mut().zip(noise) {
+            *sample += noise;
+        }
+        samples
+    }
+
+    fn quiet_config(enhancement: AudioEnhancementConfig) -> super::super::CaptureConfig {
+        super::super::CaptureConfig {
+            target_sample_rate: 16_000,
+            enhancement,
+            processing_profile: AudioProcessingProfile::QuietWhisper,
+            feature_normalized_model: true,
+            ..super::super::CaptureConfig::default()
+        }
+    }
+
     fn process(
         samples: &mut [f32],
         rate: u32,
         profile: AudioProcessingProfile,
         enhancement: AudioEnhancementConfig,
     ) -> (super::super::VadAnalysis, LevelMeter, (Option<f32>, f32)) {
+        process_config(
+            samples,
+            &super::super::CaptureConfig {
+                target_sample_rate: rate,
+                enhancement,
+                processing_profile: profile,
+                ..super::super::CaptureConfig::default()
+            },
+        )
+    }
+
+    /// Enhancement and VAD exactly as `prepare_samples` and
+    /// `write_prepared_audio` run them, plus the enhancement telemetry.
+    fn process_config(
+        samples: &mut [f32],
+        config: &super::super::CaptureConfig,
+    ) -> (super::super::VadAnalysis, LevelMeter, (Option<f32>, f32)) {
         let telemetry = enhance_audio_for_profile(
             samples,
-            rate,
-            profile,
-            enhancement,
-            EnergyVadConfig::default(),
+            config.target_sample_rate,
+            config.processing_profile,
+            config.applied_enhancement(),
+            config.vad,
         );
-        let config = super::super::CaptureConfig {
-            target_sample_rate: rate,
-            enhancement,
-            processing_profile: profile,
-            ..super::super::CaptureConfig::default()
-        };
-        let (vad, levels) = super::super::analyze_prepared(samples, &config);
+        let (vad, levels) = super::super::analyze_prepared(samples, config);
         (vad, levels, telemetry)
     }
 
@@ -687,7 +749,7 @@ mod tests {
                 NoiseSuppressionLevel::Medium,
                 NoiseSuppressionLevel::High,
             ] {
-                for gain in [0.5, 1.0, 2.0] {
+                for gain in [0.5, 1.0, 2.0, 4.0] {
                     for automatic_gain in [false, true] {
                         let config = AudioEnhancementConfig {
                             noise_suppression: level,
@@ -697,25 +759,51 @@ mod tests {
                         let floor = raw_voice_floor_for_profile(profile, config, processed);
                         // Loud speech pushes automatic gain to its minimum and
                         // near-threshold room noise raises the suppression floor.
-                        let mut samples = tone(1.0, 0.6);
-                        samples.extend(tone(0.5, 0.009));
-                        let start = samples.len();
-                        samples.extend(tone(0.2, floor.min(0.6)));
-                        let end = samples.len();
-                        samples.extend(tone(0.5, 0.009));
-                        enhance_audio_for_profile(
-                            &mut samples,
-                            rate,
-                            profile,
-                            config,
-                            EnergyVadConfig::default(),
-                        );
-                        for frame in samples[start..end].chunks(320) {
-                            assert!(
-                                meter(frame).rms >= processed,
-                                "{profile:?} {level:?} gain {gain} automatic {automatic_gain}: {}",
-                                meter(frame).rms
+                        // The full-scale square wave's high-passed steps nearly
+                        // double its peak, which costs the quiet profile most
+                        // headroom.
+                        let room = 0.009;
+                        let square: Vec<f32> = (0..rate as usize)
+                            .map(|i| if i / 160 % 2 == 0 { 1.0 } else { -1.0 })
+                            .collect();
+                        // The quiet probe also asks for twice the room noise.
+                        let distinct = floor.max(2.0 * room);
+                        for (loud, raw) in [
+                            (tone(1.0, 0.6), floor),
+                            (square.clone(), floor),
+                            (tone(1.0, 0.6), distinct),
+                            (square, distinct),
+                        ] {
+                            let mut samples = loud;
+                            samples.extend(tone(0.5, room));
+                            let start = samples.len();
+                            samples.extend(tone(0.2, raw.min(0.6)));
+                            let end = samples.len();
+                            samples.extend(tone(0.5, room));
+                            enhance_audio_for_profile(
+                                &mut samples,
+                                rate,
+                                profile,
+                                config,
+                                EnergyVadConfig::default(),
                             );
+                            let case = format!(
+                                "{profile:?} {level:?} gain {gain} automatic {automatic_gain}"
+                            );
+                            for frame in samples[start..end].chunks(320) {
+                                let rms = meter(frame).rms;
+                                assert!(rms >= processed, "{case}: {rms}");
+                            }
+                            if profile == AudioProcessingProfile::QuietWhisper && raw == distinct {
+                                let frames = super::super::vad::DualFeatureVad::default()
+                                    .frame_activity(&samples, rate);
+                                assert!(
+                                    frames[start / 320..end / 320]
+                                        .iter()
+                                        .all(|frame| frame.continues),
+                                    "{case}: a distinct frame must continue speech"
+                                );
+                            }
                         }
                     }
                 }
@@ -739,12 +827,24 @@ mod tests {
     #[test]
     fn quiet_profile_floor_is_lower_than_the_normal_floor() {
         let config = AudioEnhancementConfig::default();
-        // Medium suppression: 0.5 x 0.2 for Normal, 0.5 x 0.70 for QuietWhisper.
+        // Medium suppression: 0.5 x 0.2 for Normal; for QuietWhisper 0.70 x the
+        // 0.9 / 2 that peak headroom can leave of the 0.5.
         let normal = raw_voice_floor_for_profile(AudioProcessingProfile::Normal, config, 0.002);
         assert!((normal - 0.04).abs() < 1e-6);
         let quiet =
             raw_voice_floor_for_profile(AudioProcessingProfile::QuietWhisper, config, 0.002);
-        assert!((quiet - 2.0 * 0.002 / 0.35).abs() < 1e-6);
+        assert!((quiet - 2.0 * 0.002 / (0.45 * 0.70)).abs() < 1e-6);
+        // Without the gate only the gain bound remains, manual gain included.
+        for (gain, bound) in [(0.5, 0.25), (1.0, 0.45), (2.0, 0.45)] {
+            let ungated = AudioEnhancementConfig {
+                noise_suppression: NoiseSuppressionLevel::Off,
+                gain,
+                ..config
+            };
+            let floor =
+                raw_voice_floor_for_profile(AudioProcessingProfile::QuietWhisper, ungated, 0.002);
+            assert!((floor - 2.0 * 0.002 / bound).abs() < 1e-6);
+        }
         let off = AudioEnhancementConfig {
             noise_suppression: NoiseSuppressionLevel::Off,
             automatic_gain: false,
@@ -759,22 +859,32 @@ mod tests {
     }
 
     #[test]
-    fn percentile_noise_floor_takes_the_fifteenth_percentile_frame() {
-        // Twenty 20 ms frames at 16 kHz with levels 0.001, 0.002, ... 0.020.
-        let samples: Vec<f32> = (1..=20)
-            .flat_map(|level| vec![level as f32 * 0.001; 320])
-            .collect();
-        let floor = percentile_noise_floor(&samples, 16_000, QUIET_NOISE_FRAME, 15);
-        // Index (19 * 15) / 100 = 2 of the sorted levels.
-        assert!((floor - 0.003).abs() < 1e-7);
-        assert_eq!(
-            percentile_noise_floor(&[], 16_000, QUIET_NOISE_FRAME, 15),
-            0.000_2
-        );
-        assert_eq!(
-            percentile_noise_floor(&[0.0; 640], 16_000, QUIET_NOISE_FRAME, 15),
-            0.000_2
-        );
+    fn minimum_statistics_floor_is_the_quietest_hundred_milliseconds() {
+        let floor = |levels: &[f32]| {
+            let samples: Vec<f32> = levels.iter().flat_map(|rms| vec![*rms; 320]).collect();
+            minimum_statistics_floor(&samples, 16_000)
+        };
+        let mean = |levels: &[f32]| {
+            (levels.iter().map(|v| v * v).sum::<f32>() / levels.len() as f32).sqrt()
+        };
+        // One weak frame does not define the floor; five consecutive ones do.
+        let levels = [0.1, 0.1, 0.001, 0.1, 0.1, 0.1, 0.02, 0.01, 0.02, 0.01, 0.02];
+        assert!((floor(&levels) - mean(&levels[6..])).abs() < 1e-7);
+        // Leading digital silence is a starting device; later silence is not.
+        let mut started = vec![0.0; 12];
+        started.extend([0.01; 8]);
+        assert!((floor(&started) - 0.01).abs() < 1e-7);
+        started.extend([0.0; 5]);
+        assert_eq!(floor(&started), 1e-5);
+        // Fewer than five frames are averaged together, a partial frame is
+        // ignored unless it is all there is.
+        assert!((floor(&[0.01, 0.02]) - mean(&[0.01, 0.02])).abs() < 1e-7);
+        let mut partial = vec![0.01; 320];
+        partial.extend([0.0; 100]);
+        assert!((minimum_statistics_floor(&partial, 16_000) - 0.01).abs() < 1e-7);
+        assert!((minimum_statistics_floor(&[0.01; 100], 16_000) - 0.01).abs() < 1e-7);
+        assert_eq!(floor(&[0.0; 3]), 1e-5);
+        assert_eq!(minimum_statistics_floor(&[], 16_000), 1e-5);
     }
 
     #[test]
@@ -852,9 +962,9 @@ mod tests {
         let speech = 1_600..7_000;
         assert!((meter(&suppressed[speech.clone()]).rms - meter(&off[speech]).rms).abs() < 1e-6);
 
-        // Automatic gain lifts the quiet tone, capped by the noise floor.
+        // Automatic gain lifts the quiet tone up to its ceiling.
         let mut boosted = input.clone();
-        let (floor, gain) = enhance_audio_for_profile(
+        let (_, gain) = enhance_audio_for_profile(
             &mut boosted,
             rate,
             AudioProcessingProfile::QuietWhisper,
@@ -864,10 +974,7 @@ mod tests {
             },
             EnergyVadConfig::default(),
         );
-        let floor = floor.unwrap();
-        assert!(gain > 1.0);
-        assert!(gain <= QUIET_MAX_BOOSTED_NOISE_RMS / floor + 1e-4);
-        assert!(gain <= QUIET_MAX_GAIN);
+        assert_eq!(gain, QUIET_MAX_GAIN);
         let lift = meter(&boosted[1_600..7_000]).rms / meter(&off[1_600..7_000]).rms;
         assert!((lift - gain).abs() < 1e-3, "lift {lift} gain {gain}");
     }
@@ -936,10 +1043,10 @@ mod tests {
     #[test]
     fn matches_python_whisper_dsp_golden_vectors() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../docs/eval_set/whisper_dsp_golden_v1.json");
+            .join("../docs/eval_set/whisper_dsp_golden_v2.json");
         let golden: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(golden["schema"], "whisper-dsp-golden/1");
+        assert_eq!(golden["schema"], "whisper-dsp-golden/2");
         let f32s = |values: &serde_json::Value| -> Vec<f32> {
             values
                 .as_array()
@@ -960,19 +1067,31 @@ mod tests {
             let rate = u32::try_from(vector["sample_rate"].as_u64().unwrap()).unwrap();
             let input = f32s(&vector["input"]);
             assert_eq!(input.len() as u64, vector["sample_count"].as_u64().unwrap());
-            for (key, profile) in [
-                ("normal", AudioProcessingProfile::Normal),
-                ("quiet_whisper", AudioProcessingProfile::QuietWhisper),
+            for (key, processing_profile, feature_normalized_model) in [
+                ("normal", AudioProcessingProfile::Normal, false),
+                (
+                    "quiet_whisper_v2",
+                    AudioProcessingProfile::QuietWhisper,
+                    true,
+                ),
+                (
+                    "quiet_whisper_v2_gated",
+                    AudioProcessingProfile::QuietWhisper,
+                    false,
+                ),
             ] {
                 let expected = &vector["outputs"][key];
                 let metrics = &expected["metrics"];
                 let expected_samples = f32s(&expected["samples"]);
                 let mut samples = input.clone();
-                let (vad, levels, (noise_floor, agc_gain)) = process(
+                let (vad, levels, (noise_floor, agc_gain)) = process_config(
                     &mut samples,
-                    rate,
-                    profile,
-                    AudioEnhancementConfig::default(),
+                    &super::super::CaptureConfig {
+                        target_sample_rate: rate,
+                        processing_profile,
+                        feature_normalized_model,
+                        ..super::super::CaptureConfig::default()
+                    },
                 );
                 let case = format!("{name}/{key}");
                 assert_eq!(samples.len(), expected_samples.len(), "{case}: length");
@@ -1038,8 +1157,8 @@ mod tests {
                 compared += 1;
             }
         }
-        assert_eq!(compared, vectors.len() * 2);
-        eprintln!("whisper_dsp_golden_v1 max_abs_sample_error_f32 across {compared} runs: {worst_error:.3e}");
+        assert_eq!(compared, vectors.len() * 3);
+        eprintln!("whisper_dsp_golden_v2 max_abs_sample_error_f32 across {compared} runs: {worst_error:.3e}");
     }
 
     #[test]
@@ -1093,36 +1212,115 @@ mod tests {
     }
 
     #[test]
-    fn quiet_profile_caps_stationary_noise_when_manual_gain_is_raised_and_ns_is_off() {
+    fn quiet_profile_does_not_take_amplified_stationary_noise_for_voice() {
+        for noise_rms in [0.000_5, 0.001_26, 0.002_82] {
+            let mut samples = lcg_noise(16_000, noise_rms, 4242);
+            let config = quiet_config(AudioEnhancementConfig {
+                gain: 2.0,
+                ..AudioEnhancementConfig::default()
+            });
+            let (vad, levels, _) = process_config(&mut samples, &config);
+            assert!(!vad.contains_voice, "noise at {noise_rms}");
+            // The noise is amplified past the absolute threshold: only the
+            // comparison with the noise floor rejects it.
+            assert!(levels.rms > super::super::vad::DualFeatureVad::FULLBAND_RMS);
+        }
+    }
+
+    #[test]
+    fn a_tight_recording_keeps_high_linear_gain_and_relative_levels() {
         let rate = 16_000;
-        let mut samples = lcg_noise(rate as usize, 0.000_5, 4242);
-        let config = AudioEnhancementConfig {
-            noise_suppression: NoiseSuppressionLevel::Off,
-            automatic_gain: true,
-            gain: 2.0,
+        // 7% room silence, then vowels alternating with weak consonants that
+        // are more than 15% of all frames: a percentile floor lands on them.
+        let mut input = lcg_noise(2_240, 0.000_3, 5);
+        for index in 0..10 {
+            input.extend(tone(rate, 0.14, 300.0, 0.008));
+            input.extend(lcg_noise(960, 0.003, 100 + index));
+        }
+        let mut high_passed = input.clone();
+        sanitize_and_high_pass(&mut high_passed, rate);
+        for feature_normalized_model in [true, false] {
+            let mut samples = input.clone();
+            let config = super::super::CaptureConfig {
+                feature_normalized_model,
+                ..quiet_config(AudioEnhancementConfig::default())
+            };
+            let (vad, _, (floor, gain)) = process_config(&mut samples, &config);
+            assert!(floor.unwrap() < 0.000_4, "floor {floor:?}");
+            assert!(gain > 8.0, "gain {gain}");
+            assert!(vad.contains_voice);
+            let speech = 4_800..;
+            for (output, input) in samples[speech.clone()].iter().zip(&high_passed[speech]) {
+                assert!((output - input * gain).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn room_noise_neither_collapses_the_gain_nor_hides_quiet_speech() {
+        let rate = 16_000;
+        // -58 and -51 dBFS white noise.
+        for noise_rms in [0.001_26, 0.002_82] {
+            let noise = lcg_noise(3 * rate as usize, noise_rms, 58);
+            let mut speech = vec![0.0; rate as usize / 2];
+            speech.extend(syllables(rate, 1.5, 0.008));
+            speech.resize(noise.len(), 0.0);
+            let mut samples = mix(speech, &noise);
+            let config = quiet_config(AudioEnhancementConfig::default());
+            let (vad, _, (_, gain)) = process_config(&mut samples, &config);
+            assert!(gain > 8.0, "noise {noise_rms}: gain {gain}");
+            assert!(vad.contains_voice, "noise {noise_rms}");
+            assert!(vad.voiced_duration >= Duration::from_millis(1_200));
+            // The second of noise after the speech is silence again.
+            assert!(
+                vad.trailing_silence >= Duration::from_millis(800),
+                "noise {noise_rms}: trailing {:?}",
+                vad.trailing_silence
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_gain_keeps_peak_headroom_and_the_manual_gain() {
+        let rate = 16_000;
+        let mut clicks = tone(rate, 1.0, 300.0, 0.004);
+        for index in (800..clicks.len()).step_by(1_600) {
+            clicks[index] = 0.9;
+        }
+        let run = |input: &[f32], gain: f32| {
+            let mut samples = input.to_vec();
+            let config = quiet_config(AudioEnhancementConfig {
+                gain,
+                ..AudioEnhancementConfig::default()
+            });
+            let (_, levels, (_, automatic)) = process_config(&mut samples, &config);
+            (samples, levels.peak, automatic)
         };
-        let (vad, _noise_floor, (_nf, automatic_gain)) = process(
-            &mut samples,
-            rate,
-            AudioProcessingProfile::QuietWhisper,
-            config,
-        );
-        let output_rms = (samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>()
-            / samples.len() as f64)
-            .sqrt() as f32;
-        assert!(
-            !vad.contains_voice,
-            "stationary noise at manual gain 2.0 with NS off must not trigger QuietWhisper VAD (rms={output_rms})"
-        );
-        assert!(
-            output_rms < crate::audio::vad::DualFeatureVad::FULLBAND_RMS,
-            "boosted stationary noise rms {output_rms} crossed VAD threshold {}",
-            crate::audio::vad::DualFeatureVad::FULLBAND_RMS
-        );
-        assert!(
-            automatic_gain * config.gain <= 6.0,
-            "combined gain {} should stay capped by SNR ceiling",
-            automatic_gain * config.gain
-        );
+        for (name, input) in [
+            ("loud tone", tone(rate, 1.0, 300.0, 0.6)),
+            ("clicks", clicks),
+            ("quiet tone", tone(rate, 1.0, 300.0, 0.02)),
+        ] {
+            let mut high_passed = input.clone();
+            sanitize_and_high_pass(&mut high_passed, rate);
+            for gain in [0.5, 1.0, 2.0, 4.0] {
+                let (samples, peak, automatic) = run(&input, gain);
+                assert!(peak <= 0.9 + 1e-6, "{name} at gain {gain}: peak {peak}");
+                // Linear throughout, so the limiter never engages.
+                for (output, input) in samples.iter().zip(&high_passed) {
+                    assert!((output - input * gain * automatic).abs() < 1e-5);
+                }
+            }
+        }
+        // With headroom the automatic gain ignores the manual gain, which
+        // therefore changes the output level in full.
+        let quiet = tone(rate, 1.0, 300.0, 0.02);
+        let (unity, _, automatic) = run(&quiet, 1.0);
+        assert!((4.0..4.3).contains(&automatic), "gain {automatic}");
+        let (doubled, _, with_manual) = run(&quiet, 2.0);
+        assert_eq!(with_manual, automatic);
+        for (doubled, unity) in doubled.iter().zip(&unity) {
+            assert!((doubled - 2.0 * unity).abs() < 1e-6);
+        }
     }
 }

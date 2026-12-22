@@ -107,10 +107,11 @@ impl EnergyVad {
 }
 
 /// Whisper-aware speech detection of the quiet/whisper processing profile.
-/// A frame is voice when its full-band RMS is speech-like, or when its
-/// pre-emphasized (high-frequency) energy dominates and stands above the
-/// recording's noise floor, as in unvoiced whispering. Two consecutive voice
-/// frames arm a hangover that keeps soft word endings inside the utterance.
+/// A frame is voice when its full-band RMS is speech-like and stands above
+/// the recording's noise floor, or when its pre-emphasized (high-frequency)
+/// energy dominates and stands above its own floor, as in unvoiced
+/// whispering. Two consecutive voice frames arm a hangover that keeps soft
+/// word endings inside the utterance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DualFeatureVad {
     pub(crate) frame_duration: Duration,
@@ -126,6 +127,24 @@ impl Default for DualFeatureVad {
     }
 }
 
+/// `DualFeatureVad`'s decisions on one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameActivity {
+    /// Voice, onset and hangover included.
+    pub(crate) voice: bool,
+    /// Voice, or loud enough above the noise floor to continue an utterance.
+    pub(crate) continues: bool,
+}
+
+/// Levels of every frame and of the whole recording.
+struct FrameLevels {
+    rms: Vec<f32>,
+    /// RMS of the pre-emphasized signal.
+    hf_rms: Vec<f32>,
+    total_sum_squares: f64,
+    peak: f32,
+}
+
 #[cfg(test)]
 impl VoiceActivityDetector for DualFeatureVad {
     fn analyze(&self, samples: &[f32], sample_rate: u32) -> VadAnalysis {
@@ -134,18 +153,21 @@ impl VoiceActivityDetector for DualFeatureVad {
 }
 
 impl DualFeatureVad {
-    /// Full-band frame RMS that is voice on its own. The quiet profile's
-    /// automatic gain keeps boosted stationary noise below it.
+    /// Lowest full-band frame RMS that is voice on its own.
     pub(crate) const FULLBAND_RMS: f32 = 0.004_5;
     const HF_RMS: f32 = 0.003_2;
     const HF_RATIO: f32 = 0.55;
-    const MIN_RMS: f32 = 0.001_8;
-    const NOISE_MULTIPLIER: f32 = 2.2;
+    /// Lowest frame RMS that continues an utterance.
+    const CONTINUATION_RMS: f32 = 0.000_9;
+    /// Multiples of the noise floor (of the same band) a frame must reach.
+    const VOICE_OVER_FLOOR: f32 = 1.5;
+    const CONTINUATION_OVER_FLOOR: f32 = 1.5;
+    const HF_FULLBAND_OVER_FLOOR: f32 = 1.2;
     const PREEMPHASIS: f32 = 0.97;
     const HANGOVER_FRAMES: usize = 6;
     const MIN_CONSECUTIVE: usize = 2;
 
-    /// Computes VAD and the whole-recording meter in one pass over the audio.
+    /// Computes VAD and the whole-recording meter.
     pub(super) fn analyze_with_meter(
         &self,
         samples: &[f32],
@@ -155,18 +177,21 @@ impl DualFeatureVad {
             return (VadAnalysis::default(), LevelMeter::default());
         }
 
+        let frame_len = self.frame_len(sample_rate);
+        let levels = self.measure(samples, frame_len);
         let mut voiced_samples = 0usize;
         let mut trailing_silent_samples = 0usize;
         let mut seen_voice = false;
-        let (total_sum_squares, peak) = self.scan(samples, sample_rate, |frame_len, active| {
-            if active {
-                voiced_samples += frame_len;
+        let activity = Self::classify(&levels, samples.len() / frame_len);
+        for (frame, activity) in samples.chunks(frame_len).zip(activity) {
+            if activity.voice {
+                voiced_samples += frame.len();
                 trailing_silent_samples = 0;
                 seen_voice = true;
             } else if seen_voice {
-                trailing_silent_samples += frame_len;
+                trailing_silent_samples += frame.len();
             }
-        });
+        }
 
         let voiced_duration = samples_to_duration(voiced_samples, sample_rate);
         (
@@ -176,45 +201,35 @@ impl DualFeatureVad {
                 trailing_silence: samples_to_duration(trailing_silent_samples, sample_rate),
             },
             LevelMeter {
-                rms: (total_sum_squares / samples.len() as f64).sqrt() as f32,
-                peak,
+                rms: (levels.total_sum_squares / samples.len() as f64).sqrt() as f32,
+                peak: levels.peak,
             },
         )
     }
 
-    /// The voice decision (onset and hangover included) of each
-    /// `frame_duration` chunk of `samples`, in order.
-    pub(crate) fn frame_activity(&self, samples: &[f32], sample_rate: u32) -> Vec<bool> {
+    /// The decisions on each `frame_duration` chunk of `samples`, in order.
+    /// `samples` must be the whole window: its noise floor is relative to it.
+    pub(crate) fn frame_activity(&self, samples: &[f32], sample_rate: u32) -> Vec<FrameActivity> {
         if samples.is_empty() || sample_rate == 0 {
             return Vec::new();
         }
-        let mut activity = Vec::new();
-        self.scan(samples, sample_rate, |_, active| activity.push(active));
-        activity
+        let frame_len = self.frame_len(sample_rate);
+        Self::classify(&self.measure(samples, frame_len), samples.len() / frame_len)
     }
 
-    /// Classifies every frame, reporting `(frame length, active)` to
-    /// `on_frame`; returns the whole recording's sum of squares and peak.
-    fn scan(
-        &self,
-        samples: &[f32],
-        sample_rate: u32,
-        mut on_frame: impl FnMut(usize, bool),
-    ) -> (f64, f32) {
-        let noise_floor = super::dsp::percentile_noise_floor(
-            samples,
-            sample_rate,
-            self.frame_duration,
-            super::dsp::QUIET_NOISE_PERCENTILE,
-        );
-        let noise_gate = Self::MIN_RMS.max(Self::NOISE_MULTIPLIER * noise_floor);
-        let frame_len = duration_to_samples(self.frame_duration, sample_rate).max(1);
-        let mut previous = 0.0f32;
-        let mut consecutive_active = 0usize;
-        let mut hangover_remaining = 0usize;
-        let mut peak = 0.0f32;
-        let mut total_sum_squares = 0.0f64;
+    fn frame_len(&self, sample_rate: u32) -> usize {
+        duration_to_samples(self.frame_duration, sample_rate).max(1)
+    }
 
+    fn measure(&self, samples: &[f32], frame_len: usize) -> FrameLevels {
+        let frames = samples.len().div_ceil(frame_len);
+        let mut levels = FrameLevels {
+            rms: Vec::with_capacity(frames),
+            hf_rms: Vec::with_capacity(frames),
+            total_sum_squares: 0.0,
+            peak: 0.0,
+        };
+        let mut previous = 0.0f32;
         for frame in samples.chunks(frame_len) {
             let mut frame_sum_squares = 0.0f64;
             let mut hf_sum_squares = 0.0f64;
@@ -224,37 +239,61 @@ impl DualFeatureVad {
                 } else {
                     0.0
                 };
-                peak = peak.max(value.abs());
+                levels.peak = levels.peak.max(value.abs());
                 let square = f64::from(value) * f64::from(value);
                 frame_sum_squares += square;
-                total_sum_squares += square;
+                levels.total_sum_squares += square;
                 // First-order pre-emphasis, continuous across frames.
                 let emphasized = value - Self::PREEMPHASIS * previous;
                 previous = value;
                 hf_sum_squares += f64::from(emphasized) * f64::from(emphasized);
             }
-            let frame_rms = (frame_sum_squares / frame.len() as f64).sqrt() as f32;
-            let hf_rms = (hf_sum_squares / frame.len() as f64).sqrt() as f32;
-            let hf_ratio = hf_rms / frame_rms.max(1e-6);
-            let mut active = frame_rms >= Self::FULLBAND_RMS
-                || (hf_rms >= Self::HF_RMS
-                    && hf_ratio >= Self::HF_RATIO
-                    && frame_rms >= noise_gate);
-            if active {
-                consecutive_active += 1;
-                if consecutive_active >= Self::MIN_CONSECUTIVE {
-                    hangover_remaining = Self::HANGOVER_FRAMES;
-                }
-            } else {
-                consecutive_active = 0;
-                if hangover_remaining > 0 {
-                    hangover_remaining -= 1;
-                    active = true;
-                }
-            }
-            on_frame(frame.len(), active);
+            let rms = |sum_squares: f64| (sum_squares / frame.len() as f64).sqrt() as f32;
+            levels.rms.push(rms(frame_sum_squares));
+            levels.hf_rms.push(rms(hf_sum_squares));
         }
-        (total_sum_squares, peak)
+        levels
+    }
+
+    /// Classifies every frame. Only the `complete` full-length frames define
+    /// the noise floors, or the single partial one when there is none.
+    fn classify(levels: &FrameLevels, complete: usize) -> Vec<FrameActivity> {
+        let complete = complete.max(1);
+        let floor = super::dsp::floor_of_levels(&levels.rms[..complete]);
+        let hf_floor = super::dsp::floor_of_levels(&levels.hf_rms[..complete]);
+        let fullband_gate = Self::FULLBAND_RMS.max(Self::VOICE_OVER_FLOOR * floor);
+        let hf_gate = Self::HF_RMS.max(Self::VOICE_OVER_FLOOR * hf_floor);
+        let hf_fullband_gate = Self::HF_FULLBAND_OVER_FLOOR * floor;
+        let continuation_gate = Self::CONTINUATION_RMS.max(Self::CONTINUATION_OVER_FLOOR * floor);
+        let mut consecutive_active = 0usize;
+        let mut hangover_remaining = 0usize;
+        levels
+            .rms
+            .iter()
+            .zip(&levels.hf_rms)
+            .map(|(&rms, &hf_rms)| {
+                let mut voice = rms >= fullband_gate
+                    || (hf_rms >= hf_gate
+                        && hf_rms / rms.max(1e-6) >= Self::HF_RATIO
+                        && rms >= hf_fullband_gate);
+                if voice {
+                    consecutive_active += 1;
+                    if consecutive_active >= Self::MIN_CONSECUTIVE {
+                        hangover_remaining = Self::HANGOVER_FRAMES;
+                    }
+                } else {
+                    consecutive_active = 0;
+                    if hangover_remaining > 0 {
+                        hangover_remaining -= 1;
+                        voice = true;
+                    }
+                }
+                FrameActivity {
+                    voice,
+                    continues: voice || rms >= continuation_gate,
+                }
+            })
+            .collect()
     }
 }
 
@@ -337,7 +376,12 @@ mod tests {
         assert!(analysis.contains_voice);
         let mut activity = vec![true; 8];
         activity.extend(vec![false; 14]);
-        assert_eq!(dual.frame_activity(&onset, RATE), activity);
+        let voice: Vec<bool> = dual
+            .frame_activity(&onset, RATE)
+            .iter()
+            .map(|frame| frame.voice)
+            .collect();
+        assert_eq!(voice, activity);
 
         let mut blip = vec![0.1; FRAME];
         blip.extend(vec![0.0; 21 * FRAME]);

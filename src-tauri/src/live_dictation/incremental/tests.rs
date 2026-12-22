@@ -422,7 +422,7 @@ fn fallback(outcome: Option<Outcome>) -> Option<Fallback> {
 
 #[test]
 fn boundaries_need_a_long_pause_after_enough_audio_and_never_cut_speech() {
-    let find = |samples: &[f32]| find_boundary(samples, RATE, 0.01, Duration::from_millis(100));
+    let find = |samples: &[f32]| find_boundary(samples, &CaptureConfig::default());
     // A long pause after 6 s of speech: the cut is in its middle.
     let mut samples = tone(6_000);
     samples.extend(silence(1_200));
@@ -461,6 +461,52 @@ fn boundaries_need_a_long_pause_after_enough_audio_and_never_cut_speech() {
     // A silent stretch is a range of its own once long enough.
     assert!(find(&silence(10_400)).is_some());
     assert_eq!(find(&silence(9_000)), None);
+}
+
+/// The quiet profile amplifies room noise above the absolute levels; pauses
+/// filled with it must still hold boundaries and count as silent.
+#[test]
+fn quiet_profile_finds_boundaries_and_silence_in_room_noise() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = CaptureConfig {
+        processing_profile: crate::audio::AudioProcessingProfile::QuietWhisper,
+        feature_normalized_model: true,
+        ..config(directory.path())
+    };
+    // -58 and -51 dBFS white noise.
+    for noise_rms in [0.001_26f32, 0.002_82] {
+        let mut signal = tone(6_000);
+        signal.iter_mut().for_each(|sample| *sample *= 0.12);
+        signal.extend(silence(1_500));
+        let mut seed = 131u32;
+        for sample in &mut signal {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32;
+            *sample += noise * noise_rms * 3f32.sqrt();
+        }
+        let prepared = AudioSnapshot::for_test(signal.clone(), config.clone())
+            .prepare()
+            .unwrap();
+        let cut = find_boundary(&prepared.samples, &config).expect("a boundary in the noise");
+        assert!(cut > ms(6_500) && cut < ms(7_000), "{cut}");
+        // A pause that is still too short holds none.
+        let short = AudioSnapshot::for_test(signal[..ms(6_900)].to_vec(), config.clone())
+            .prepare()
+            .unwrap();
+        assert_eq!(find_boundary(&short.samples, &config), None);
+
+        let whole = prepared.into_artifact().unwrap();
+        let sound = |start: usize, end: usize| {
+            sound_in_whole_recording(&whole.path, &[(start, end)], RATE, &config).unwrap()
+        };
+        assert!(sound(0, cut));
+        assert!(sound(ms(5_000), ms(5_100)));
+        // On its own this span would be its own noise floor; the floor of
+        // the whole recording must say the same.
+        assert!(!sound(cut, signal.len()));
+        assert!(!sound(cut, cut));
+        whole.remove().unwrap();
+    }
 }
 
 #[test]

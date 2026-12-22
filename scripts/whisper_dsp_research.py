@@ -21,6 +21,12 @@ This module has two parts, sharing one parameterized pipeline:
     (``ablation_b_vad``);
   - A + B (``quiet_whisper``) and two Module C spectral-tilt hypotheses
     (``quiet_whisper_tilt_lowboost``, ``quiet_whisper_preemph``).
+* ``quiet_whisper_v2`` and ``quiet_whisper_v2_gated`` are the reference of the
+  frozen contract ``docs/tasks/issue-131-quiet-whisper-v2.md`` (A1-A3):
+  minimum-statistics noise floor, peak-limited gain and noise-relative VAD
+  thresholds. The first skips the waveform noise gate (for models that
+  normalize their features), the second keeps it at the Medium setting.
+  ``quiet_whisper`` stays unchanged as their comparison baseline.
 
   The candidates are written with the same ``f32``/``f64`` discipline so a
   Rust port can match them within the golden-vector tolerance.
@@ -36,7 +42,7 @@ Process one WAV and print the metrics::
 
 Write the deterministic synthetic golden vectors::
 
-    python scripts/whisper_dsp_research.py --export-golden-vectors golden.json
+    python scripts/whisper_dsp_research.py --export-golden-vectors golden.json --golden-version 2
 """
 
 from __future__ import annotations
@@ -94,7 +100,8 @@ _C = {name: f32(value) for name, value in {
     "0.000_1": 0.0001, "0.000_2": 0.0002, "0.000_5": 0.0005, "0.01": 0.01, "0.05": 0.05, "0.08": 0.08,
     "0.1": 0.1, "0.18": 0.18, "0.2": 0.2, "0.35": 0.35, "0.45": 0.45, "0.55": 0.55, "0.65": 0.65,
     "0.7": 0.7, "0.95": 0.95, "0.97": 0.97, "1.6": 1.6, "2.2": 2.2, "2.8": 2.8, "0.0018": 0.0018,
-    "0.0028": 0.0028, "0.0032": 0.0032, "0.0045": 0.0045, "1e-6": 1e-6, "1e-9": 1e-9, "pi": math.pi,
+    "0.0028": 0.0028, "0.0032": 0.0032, "0.0045": 0.0045, "1e-6": 1e-6, "1e-9": 1e-9,
+    "0.000_9": 0.0009, "0.9": 0.9, "1e-5": 1e-5, "1.2": 1.2, "1.5": 1.5, "pi": math.pi,
 }.items()}
 
 TARGET_SAMPLE_RATE = 24_000  # src-tauri/src/audio.rs TARGET_SAMPLE_RATE
@@ -575,6 +582,140 @@ def high_frequency_emphasis(samples: list[float], *, exact_f32: bool = True) -> 
 
 
 # --------------------------------------------------------------------------- #
+# QuietWhisper v2 (docs/tasks/issue-131-quiet-whisper-v2.md, A1-A3)
+# --------------------------------------------------------------------------- #
+V2_FLOOR_WINDOW_FRAMES = 5
+V2_FLOOR_MINIMUM = 1e-5
+V2_PEAK_LIMIT = 0.9
+
+
+def _minimum_statistics(levels: Sequence[float], *, exact_f32: bool = True) -> float:
+    """A1 steps 2-3 on frame RMS values: the quietest five-frame mean power, as RMS."""
+    minimum = _C["1e-5"] if exact_f32 else V2_FLOOR_MINIMUM
+    start = 0
+    while start < len(levels) and levels[start] < minimum:
+        start += 1  # digital silence before the device delivers audio
+    levels = levels[start:]
+    if not levels:
+        return minimum
+    window = min(V2_FLOOR_WINDOW_FRAMES, len(levels))
+    powers = []
+    for first in range(len(levels) - window + 1):
+        total = 0.0
+        for level in levels[first:first + window]:
+            total += level * level
+        powers.append(total / window)
+    r = f32 if exact_f32 else _identity
+    return max(r(math.sqrt(min(powers))), minimum)
+
+
+def _floor_levels(levels: list[float], sample_count: int, frame_len: int) -> list[float]:
+    """Drop the incomplete last frame's level, unless it is the only frame."""
+    return levels[:sample_count // frame_len] or levels
+
+
+def minimum_statistics_floor(samples: Sequence[float], sample_rate: int, frame_duration_ms: int = 20,
+                             *, exact_f32: bool = True) -> float:
+    """Noise floor (A1) of the complete frames of ``samples``."""
+    frame_len = max(duration_to_samples(frame_duration_ms, sample_rate), 1)
+    levels = [meter(frame)[0] for frame in _chunks(samples, frame_len)]
+    return _minimum_statistics(_floor_levels(levels, len(samples), frame_len), exact_f32=exact_f32)
+
+
+def peak_limited_gain(measured_rms: float, peak: float, *, manual_gain: float = 1.0,
+                      exact_f32: bool = True) -> float:
+    """Automatic gain (A2): target 0.08 RMS within [0.5, 16], output peak at most 0.9."""
+    r = f32 if exact_f32 else _identity
+    if not measured_rms > (_C["0.000_1"] if exact_f32 else 0.0001):
+        return 1.0
+    limit = r(V2_PEAK_LIMIT)
+    gain = min(max(r(r(MODULE_A_TARGET_RMS) / measured_rms), 0.5), MODULE_A_MAX_GAIN)
+    boosted_peak = r(manual_gain * peak)
+    if r(boosted_peak * gain) > limit:
+        gain = r(limit / boosted_peak)
+    return gain
+
+
+class DualFeatureVadV2(DualFeatureVad):
+    """``DualFeatureVad`` with minimum-statistics floors and noise-relative thresholds (A3)."""
+
+    def _classify(self, samples: Sequence[float], sample_rate: int) -> tuple[list[tuple[bool, bool]], float]:
+        exact = self.exact
+        r = f32 if exact else _identity
+        coefficient, epsilon = r(MODULE_B_PREEMPHASIS), r(1e-6)
+        clamped = [_finite_clamped(sample) for sample in samples]
+        products = _round_all((coefficient * value for value in [0.0, *clamped[:-1]]), exact)
+        emphasized = _round_all((value - product for value, product in zip(clamped, products)), exact)
+        frame_len = max(duration_to_samples(self.frame_duration_ms, sample_rate), 1)
+        levels = [meter(frame)[0] for frame in _chunks(clamped, frame_len)]
+        hf_levels = []
+        for frame in _chunks(emphasized, frame_len):
+            # Not clamped: pre-emphasis of a clamped signal can exceed 1.0.
+            hf_total = 0.0
+            for value in frame:
+                hf_total += value * value
+            hf_levels.append(r(math.sqrt(hf_total / len(frame))))
+        floor = _minimum_statistics(_floor_levels(levels, len(samples), frame_len), exact_f32=exact)
+        hf_floor = _minimum_statistics(_floor_levels(hf_levels, len(samples), frame_len), exact_f32=exact)
+        relative = r(r(1.5) * floor)
+        fullband = max(r(MODULE_B_FULLBAND_RMS), relative)
+        hf_min = max(r(MODULE_B_HF_RMS), r(r(1.5) * hf_floor))
+        hf_fullband = r(r(1.2) * floor)
+        continuation = max(r(0.0009), relative)
+        ratio_min = r(MODULE_B_HF_RATIO)
+
+        decisions = []
+        consecutive_active = hangover_remaining = 0
+        for rms, hf_rms in zip(levels, hf_levels):
+            active = rms >= fullband or (
+                hf_rms >= hf_min and r(hf_rms / max(rms, epsilon)) >= ratio_min and rms >= hf_fullband)
+            if active:
+                consecutive_active += 1
+                if consecutive_active >= MODULE_B_MIN_CONSECUTIVE:
+                    hangover_remaining = MODULE_B_HANGOVER_FRAMES
+            else:
+                consecutive_active = 0
+                if hangover_remaining > 0:
+                    hangover_remaining -= 1
+                    active = True
+            decisions.append((active, active or rms >= continuation))
+        return decisions, floor
+
+    def frame_decisions(self, samples: Sequence[float], sample_rate: int) -> list[tuple[bool, bool]]:
+        """``(voice, continuation)`` per frame; continuation is what keeps an endpoint open."""
+        if not samples or sample_rate == 0:
+            return []
+        return self._classify(samples, sample_rate)[0]
+
+    def analyze_with_meter(self, samples: Sequence[float], sample_rate: int) -> tuple[VadResult, float]:
+        """``(analysis, floor)``; durations count voice frames, not continuation."""
+        if not samples or sample_rate == 0:
+            return VadResult(False, 0.0, 0.0, 0.0, 0.0), _C["1e-5"]
+        decisions, floor = self._classify(samples, sample_rate)
+        frame_len = max(duration_to_samples(self.frame_duration_ms, sample_rate), 1)
+        voiced_samples = trailing_silent_samples = 0
+        seen_voice = False
+        for index, (active, _) in enumerate(decisions):
+            length = min(frame_len, len(samples) - index * frame_len)
+            if active:
+                voiced_samples += length
+                trailing_silent_samples = 0
+                seen_voice = True
+            elif seen_voice:
+                trailing_silent_samples += length
+        voiced_ns = samples_to_duration_ns(voiced_samples, sample_rate)
+        rms, peak = meter(samples)
+        return VadResult(
+            contains_voice=voiced_ns >= self.minimum_voice_duration_ms * 1_000_000,
+            voiced_ms=voiced_ns / 1_000_000,
+            trailing_silence_ms=samples_to_duration_ms(trailing_silent_samples, sample_rate),
+            rms=rms,
+            peak=peak,
+            voiced_ns=voiced_ns,
+        ), floor
+
+
+# --------------------------------------------------------------------------- #
 # Profiles
 # --------------------------------------------------------------------------- #
 
@@ -582,8 +723,8 @@ def high_frequency_emphasis(samples: list[float], *, exact_f32: bool = True) -> 
 @dataclass(frozen=True)
 class Profile:
     name: str
-    dsp: str  # "rust" or "module_a"
-    vad: str  # "energy" or "dual"
+    dsp: str  # "rust", "module_a", "v2" or "v2_gated"
+    vad: str  # "energy", "dual" or "dual_v2"
     tilt: str | None = None  # None, "lowboost" or "preemph"
     description: str = ""
 
@@ -597,6 +738,8 @@ PROFILES: dict[str, Profile] = {
         Profile("quiet_whisper", "module_a", "dual", None, "Module A + Module B"),
         Profile("quiet_whisper_tilt_lowboost", "module_a", "dual", "lowboost", "Module A + B + C low-shelf warmth"),
         Profile("quiet_whisper_preemph", "module_a", "dual", "preemph", "Module A + B + C high-frequency emphasis"),
+        Profile("quiet_whisper_v2", "v2", "dual_v2", None, "Issue #131 v2 without the waveform noise gate"),
+        Profile("quiet_whisper_v2_gated", "v2_gated", "dual_v2", None, "Issue #131 v2 with the noise gate (Medium)"),
     )
 }
 
@@ -619,6 +762,23 @@ def _module_a_dsp(samples: list[float], sample_rate: int, tilt: str | None, exac
         noise_floor = max(noise_floor, percentile_noise_floor(samples, sample_rate))
     measured_rms = _measured_rms(sum_sq, len(samples), r)
     gain = snr_capped_gain(measured_rms, noise_floor, exact_f32=exact)
+    _apply_gain(samples, r(1.0 * gain), exact)
+    return noise_floor, gain
+
+
+def _v2_dsp(samples: list[float], sample_rate: int, gated: bool, exact: bool) -> tuple[float, float]:
+    """QuietWhisper v2 (A2) in place; returns (noise_floor, automatic_gain).
+
+    The floor is reported for both variants but only the gate uses it.
+    """
+    r = f32 if exact else _identity
+    sum_sq = sanitize_and_high_pass(samples, sample_rate, exact_f32=exact)
+    noise_floor = minimum_statistics_floor(samples, sample_rate, exact_f32=exact)
+    if gated:
+        sum_sq = _suppress(samples, sample_rate, noise_floor, r(MODULE_A_NS_STRENGTH), r(MODULE_A_NS_MINIMUM_GAIN), r)
+    measured_rms = _measured_rms(sum_sq, len(samples), r)
+    peak = max((abs(sample) for sample in samples if math.isfinite(sample)), default=0.0)
+    gain = peak_limited_gain(measured_rms, peak, exact_f32=exact)
     _apply_gain(samples, r(1.0 * gain), exact)
     return noise_floor, gain
 
@@ -657,12 +817,15 @@ def process_samples(samples: Sequence[float], sample_rate: int, *, profile: str 
     if work and sample_rate > 0:
         if spec.dsp == "rust":
             noise_floor, gain = _rust_dsp(work, sample_rate, exact_f32)
+        elif spec.dsp in ("v2", "v2_gated"):
+            noise_floor, gain = _v2_dsp(work, sample_rate, spec.dsp == "v2_gated", exact_f32)
         else:
             noise_floor, gain = _module_a_dsp(work, sample_rate, spec.tilt, exact_f32)
     if spec.vad == "energy":
         analysis = EnergyVad().analyze_with_meter(work, sample_rate)
     else:
-        analysis, vad_noise_floor = DualFeatureVad(exact_f32=exact_f32).analyze_with_meter(work, sample_rate)
+        vad = DualFeatureVadV2 if spec.vad == "dual_v2" else DualFeatureVad
+        analysis, vad_noise_floor = vad(exact_f32=exact_f32).analyze_with_meter(work, sample_rate)
     dsp_ms = (time.perf_counter() - started) * 1000.0
     result: dict[str, Any] = {
         "samples": work,
@@ -813,9 +976,11 @@ def process_wav_file(input_path: str | Path, output_path: str | Path | None = No
 # --------------------------------------------------------------------------- #
 # Golden vectors
 # --------------------------------------------------------------------------- #
-GOLDEN_SCHEMA = "whisper-dsp-golden/1"
 GOLDEN_SAMPLE_RATE = 16_000
-GOLDEN_PROFILES = ("normal", "quiet_whisper")
+GOLDEN_PROFILES = {  # version -> profiles; the schema is "whisper-dsp-golden/<version>"
+    1: ("normal", "quiet_whisper"),
+    2: ("normal", "quiet_whisper_v2", "quiet_whisper_v2_gated"),
+}
 
 
 def _tone(seconds: float, frequency: float, rms: float, sample_rate: int = GOLDEN_SAMPLE_RATE) -> list[float]:
@@ -839,8 +1004,48 @@ def _silence(seconds: float, sample_rate: int = GOLDEN_SAMPLE_RATE) -> list[floa
     return [0.0] * int(round(seconds * sample_rate))
 
 
-def golden_inputs() -> dict[str, list[float]]:
+def _mix(first: Sequence[float], second: Sequence[float]) -> list[float]:
+    return _round_all(a + b for a, b in zip(first, second))
+
+
+def _tight_recording() -> list[float]:
+    """0.8 s of alternating strong/weak syllables with one 40 ms pause (5%)."""
+    pattern = "SSSWWW" * 3 + "__" + "SSSWWW" * 3 + "SS"
+    frame = GOLDEN_SAMPLE_RATE // 50
+    count = len(pattern) * frame
+    voiced = _mix(_tone(count / GOLDEN_SAMPLE_RATE, 220.0, 0.018), _tone(count / GOLDEN_SAMPLE_RATE, 1_760.0, 0.008))
+    breath = _lcg_noise(count, 0.004, 131)
+    room = _lcg_noise(count, 0.0003, 132)
+    sources = {"S": voiced, "W": breath, "_": room}
+    return [sources[pattern[index // frame]][index] for index in range(count)]
+
+
+def _speech_over_white_noise() -> list[float]:
+    """0.2 s of quiet speech-like tones inside 0.6 s of -51 dBFS white noise."""
+    noise = _lcg_noise(int(0.6 * GOLDEN_SAMPLE_RATE), 10 ** (-51 / 20), 151)
+    speech = _silence(0.2) + _mix(_tone(0.2, 250.0, 0.01), _tone(0.2, 2_000.0, 0.005)) + _silence(0.2)
+    return _mix(noise, speech)
+
+
+def _whisper_with_click() -> list[float]:
+    """0.2 s holding a whisper burst and a loud click, so the output peak caps the gain."""
+    samples = _silence(0.06) + _lcg_noise(int(0.08 * GOLDEN_SAMPLE_RATE), 0.004, 171) + _silence(0.06)
+    click = len(samples) // 2
+    samples[click:click + 3] = _round_all((0.2, -0.25, 0.1))
+    return samples
+
+
+def golden_inputs(version: int = 1) -> dict[str, list[float]]:
     """Synthetic, license-free inputs at 16 kHz (no corpus audio)."""
+    inputs = _golden_inputs_v1()
+    if version >= 2:
+        inputs["tight_recording"] = _tight_recording()
+        inputs["speech_over_white_noise"] = _speech_over_white_noise()
+        inputs["whisper_with_click"] = _whisper_with_click()
+    return inputs
+
+
+def _golden_inputs_v1() -> dict[str, list[float]]:
     quiet = 10 ** (-28 / 20) / math.sqrt(2.0)  # -28 dBFS peak sine
     return {
         "digital_silence": _silence(0.2),
@@ -862,12 +1067,15 @@ def _f32_text(samples: Sequence[float]) -> list[float]:
     return [float(f"{value:.9g}") for value in samples]
 
 
-def export_golden_vectors(output_path: str | Path | None = None) -> dict[str, Any]:
+def export_golden_vectors(output_path: str | Path | None = None, *, version: int = 1) -> dict[str, Any]:
     """Process the synthetic inputs with the golden profiles; optionally write JSON."""
+    if version not in GOLDEN_PROFILES:
+        raise ValueError(f"unknown golden version {version!r}")
+    profiles = GOLDEN_PROFILES[version]
     vectors = []
-    for name, samples in golden_inputs().items():
+    for name, samples in golden_inputs(version).items():
         outputs = {}
-        for profile in GOLDEN_PROFILES:
+        for profile in profiles:
             result = process_samples(samples, GOLDEN_SAMPLE_RATE, profile=profile)
             outputs[profile] = {
                 "samples": _f32_text(result["samples"]),
@@ -881,9 +1089,9 @@ def export_golden_vectors(output_path: str | Path | None = None) -> dict[str, An
             "input": _f32_text(samples), "input_pcm16_sha256": _digest(samples), "outputs": outputs,
         })
     data = {
-        "schema": GOLDEN_SCHEMA,
+        "schema": f"whisper-dsp-golden/{version}",
         "generator": "scripts/whisper_dsp_research.py",
-        "profiles": list(GOLDEN_PROFILES),
+        "profiles": list(profiles),
         "sample_encoding": "f32 values printed with 9 significant digits; parse as f32 for the exact value",
         "tolerance": {"max_abs_sample_error_f32": 1e-5, "vad_agreement": "exact"},
         "vectors": vectors,
@@ -920,6 +1128,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="print metrics as JSON")
     parser.add_argument("--export-golden-vectors", nargs="?", const="-", metavar="PATH",
                         help="write synthetic golden vectors to a new file (stdout when PATH is omitted)")
+    parser.add_argument("--golden-version", type=int, choices=sorted(GOLDEN_PROFILES), default=1,
+                        help="golden vector set to export (default: 1)")
     args = parser.parse_args(argv)
     if args.export_golden_vectors is None and not args.input:
         parser.error("--input or --export-golden-vectors is required")
@@ -933,9 +1143,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.export_golden_vectors is not None:
             if args.export_golden_vectors == "-":
-                print(json.dumps(export_golden_vectors(), ensure_ascii=False))
+                print(json.dumps(export_golden_vectors(version=args.golden_version), ensure_ascii=False))
             else:
-                export_golden_vectors(args.export_golden_vectors)
+                export_golden_vectors(args.export_golden_vectors, version=args.golden_version)
             if not args.input:
                 return 0
         if args.output and Path(args.output).exists():

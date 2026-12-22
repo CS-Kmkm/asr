@@ -213,8 +213,20 @@ fn capture_config(settings: &Settings) -> CaptureConfig {
         } else {
             AudioProcessingProfile::Normal
         },
+        feature_normalized_model: feature_normalized_model(settings),
         ..CaptureConfig::default()
     }
+}
+
+/// Whether the effective speech model normalizes its input features (the
+/// NeMo-derived Haas and Parakeet models of speech.cpp).
+fn feature_normalized_model(settings: &Settings) -> bool {
+    settings.asr_backend == "speech-cpp"
+        && crate::model_identity(settings)
+            .0
+            .as_deref()
+            .and_then(|identity| identity.strip_prefix("speech.cpp:"))
+            .is_some_and(|id| id.starts_with("haas-") || id.starts_with("parakeet-"))
 }
 
 pub(crate) fn cancellation_copy(mode: PipelineMode) -> (&'static str, &'static str) {
