@@ -483,7 +483,10 @@ impl Protocol {
                     let mut batch = String::with_capacity(BATCH_FLUSH_BYTES + CHUNK_BYTES * 2);
                     for (seq, chunk) in pcm.chunks(CHUNK_BYTES).enumerate() {
                         use std::fmt::Write as _;
-                        let _ = write!(batch, "{{\"type\":\"chunk\",\"id\":\"{target}\",\"seq\":{seq},\"pcm\":\"");
+                        let _ = write!(
+                            batch,
+                            "{{\"type\":\"chunk\",\"id\":\"{target}\",\"seq\":{seq},\"pcm\":\""
+                        );
                         STANDARD.encode_string(chunk, &mut batch);
                         batch.push_str("\"}\n");
                         if batch.len() >= BATCH_FLUSH_BYTES {

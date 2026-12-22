@@ -621,11 +621,7 @@ fn window_size((width, height): (f64, f64)) -> (f64, f64) {
 /// overlay never leaves the work area: on a narrow or short one (high DPI, a
 /// large taskbar) it is shrunk to fit and, when the margin does not fit,
 /// pinned to the work area's top. An invalid scale factor counts as 100%.
-fn placement(
-    work_area: Rect,
-    scale_factor: f64,
-    hud_size: (f64, f64),
-) -> ((i32, i32), (u32, u32)) {
+fn placement(work_area: Rect, scale_factor: f64, hud_size: (f64, f64)) -> ((i32, i32), (u32, u32)) {
     let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
     } else {
