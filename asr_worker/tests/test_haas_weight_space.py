@@ -128,6 +128,15 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(module.compare(baseline, candidate), out)
         self.assertEqual(module.aggregate(baseline)["cer_conditional"], 30.0)
 
+    def test_results_made_from_other_inputs_are_not_reused(self) -> None:
+        module = load("eval_haas_weights")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "run.json"
+            path.write_text(json.dumps({"inputs": {"model": "a"}, "rows": []}), encoding="utf-8")
+            self.assertEqual(module.reuse(path, {"model": "a"})["rows"], [])
+            with self.assertRaisesRegex(SystemExit, "other inputs"):
+                module.reuse(path, {"model": "b"})
+
 
 class TrainingPoolTests(unittest.TestCase):
     def test_holdout_speakers_and_sentences_never_enter_the_pool(self) -> None:

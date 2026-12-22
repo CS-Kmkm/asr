@@ -3,8 +3,8 @@
 
 Each run is one manifest x front end x model file, recognized by the pinned
 ``speech.exe asr`` in one process. Prepared audio and texts stay in the output
-folder under ``bench_data/``; ``summary.json`` holds aggregates only. Existing
-runs are reused, never overwritten.
+folder under ``bench_data/``; the summary holds aggregates only. Existing runs
+are reused, never overwritten, and refused when their inputs have changed.
 
     python scripts/eval_haas_weights.py --output bench_data/results/issue-131/dev \\
         --manifest jvs-whisper-dev-v1 --front-end quiet_whisper --front-end quiet_whisper_v2 \\
@@ -50,12 +50,27 @@ def prepare(job: tuple[str, str, str, float | None, bool, int]) -> tuple[bool, f
     return result["vad_passed"], result["applied_agc_gain"], result["output_peak"]
 
 
-def run(args: argparse.Namespace, manifest: str, front_end: str, label: str, model: Path, pool: ProcessPoolExecutor) -> dict:
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def reuse(path: Path, inputs: dict[str, str]) -> dict:
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(stored, dict) or stored.get("inputs") != inputs:
+        raise SystemExit(f"{path} was made from other inputs; use a new --output")
+    return stored
+
+
+def run(args: argparse.Namespace, manifest: str, front_end: str, label: str, model: Path, model_digest: str,
+        pool: ProcessPoolExecutor) -> dict:
     condition = manifest + ("-tight" if args.tight else "") + (f"-white{args.noise_dbfs:g}" if args.noise_dbfs is not None else "")
     path = args.output / f"{condition}.{front_end}.{label}.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
     base = Path("bench_data/manifests")
+    prepared_from = {"manifest": digest(base / f"{manifest}.json"), "dsp": digest(Path(dsp.__file__)), "prepare": digest(Path(__file__))}
+    inputs = {**prepared_from, "model": model_digest}
+    if path.exists():
+        return reuse(path, inputs)
     items = json.loads((base / f"{manifest}.json").read_text(encoding="utf-8"))["items"]
     folder = args.output / "audio" / f"{condition}.{front_end}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -64,8 +79,9 @@ def run(args: argparse.Namespace, manifest: str, front_end: str, label: str, mod
     if not record.exists():
         jobs = [(str(base / item["audio_path"]), str(wav), front_end, args.noise_dbfs, args.tight, index)
                 for index, (item, wav) in enumerate(zip(items, wavs))]
-        record.write_text(json.dumps(list(pool.map(prepare, jobs, chunksize=4))), encoding="utf-8")
-    prepared = json.loads(record.read_text(encoding="utf-8"))
+        items_prepared = list(pool.map(prepare, jobs, chunksize=4))
+        record.write_text(json.dumps({"inputs": prepared_from, "items": items_prepared}), encoding="utf-8")
+    prepared = reuse(record, prepared_from)["items"]
     heard = [str(wav.resolve()) for wav, (passed, *_) in zip(wavs, prepared) if passed]
     output = ""
     if heard:
@@ -79,7 +95,7 @@ def run(args: argparse.Namespace, manifest: str, front_end: str, label: str, mod
         stats = score_asr.cer_stats(item["reference"], texts.get(wav.name, ""))
         rows.append({"id": item["id"], "speaker": item.get("speaker"), "passed": passed, "gain": gain, "peak": peak,
                      "text": texts.get(wav.name, ""), "errors": stats["errors"], "length": stats["ref_len"]})
-    result = {"condition": condition, "front_end": front_end, "model": label, "rows": rows}
+    result = {"condition": condition, "front_end": front_end, "model": label, "inputs": inputs, "rows": rows}
     path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
 
@@ -138,13 +154,14 @@ def main() -> None:
     if args.summary and args.summary.exists():
         raise SystemExit(f"refusing to overwrite {args.summary}")
     models = {label: Path(path) for label, _, path in (spec.partition("=") for spec in args.model)}
+    digests = {label: digest(path) for label, path in models.items()}
     args.output.mkdir(parents=True, exist_ok=True)
     results, aggregates, comparisons = {}, [], []
     with ProcessPoolExecutor(args.workers) as pool:
         for manifest in args.manifest:
             for front_end in args.front_end:
                 for label, model in models.items():
-                    result = run(args, manifest, front_end, label, model, pool)
+                    result = run(args, manifest, front_end, label, model, digests[label], pool)
                     results[manifest, f"{front_end}/{label}"] = result
                     aggregates.append(aggregate(result))
                     print(json.dumps(aggregates[-1]), flush=True)
@@ -153,7 +170,6 @@ def main() -> None:
                 comparisons.append(compare(results[manifest, left], results[manifest, right]))
                 print(json.dumps(comparisons[-1]), flush=True)
     if args.summary:
-        digests = {label: hashlib.sha256(path.read_bytes()).hexdigest() for label, path in models.items()}
         args.summary.write_text(json.dumps({"models": digests, "bootstrap": BOOTSTRAP, "seed": SEED, "runs": aggregates,
                                             "comparisons": comparisons}, indent=1) + "\n", encoding="utf-8")
 
