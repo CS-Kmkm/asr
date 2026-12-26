@@ -112,7 +112,9 @@ def server_environment() -> dict[str, str]:
     # cloud credentials, proxy secrets or any of the worker's ASR settings.
     allowed = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP",
                "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA"}
-    return {name: value for name, value in os.environ.items() if name.upper() in allowed}
+    env = {name: value for name, value in os.environ.items() if name.upper() in allowed}
+    env["SPEECH_NO_UPDATE_CHECK"] = "1"
+    return env
 
 
 def file_stamp(stream: Any) -> dict[str, int] | None:

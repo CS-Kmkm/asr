@@ -44,7 +44,10 @@ class SpeechCppTests(IsolatedWorkerTestCase):
 
     def test_server_environment_keeps_windows_runtime_but_drops_credentials(self):
         with patch.dict(os.environ, {'SYSTEMROOT': 'C:/Windows', 'PATH': 'runtime-path', 'HF_TOKEN': 'secret', 'HTTPS_PROXY': 'private'}, clear=True):
-            self.assertEqual(server_environment(), {'SYSTEMROOT': 'C:/Windows', 'PATH': 'runtime-path'})
+            self.assertEqual(
+                server_environment(),
+                {'SYSTEMROOT': 'C:/Windows', 'PATH': 'runtime-path', 'SPEECH_NO_UPDATE_CHECK': '1'},
+            )
 
     def test_prepare_pinned_zip_good_bad_missing_and_partial_files(self):
         for variant in ['good', 'bad-hash', 'missing', 'preexisting-partial']:
