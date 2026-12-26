@@ -53,9 +53,9 @@
 - Focus Mode（`voice` + `speech serve --add-voice NAME=FILE`）: 話者ネットワーク `07edcabd...` の voiceprint または参照 WAV を用いた対象話者追従認識
 
 **現状のコードベース確認**:
-- `asr_worker/speech_cpp.py` は `speech.exe serve <model> --host 127.0.0.1 --port 0 --device Vulkan0` を既定オプションで起動しており、`transcript_mode`・`chunk_size_ms`・`right_context_ms`・`--add-voice`/`voice` を渡すフックは未実装。
-- `scripts/bench_asr.py` 側にもこれらの `speech.cpp` 固有オプションや話者参照音声を渡す評価フックは未実装。
-- また `practical-ja-holdout-v1`（FLEURS + JVNV）は単一話者の朗読・感情発話であり、フィラー除去（`intended`）や重畳発話での話者追従（Focus Mode）を評価するには、別途フィラー付き自由発話や複数話者混合テストセットと評価フックの整備が必要。
+- 本ベンチマークは既定オプション（`transcript_mode=verbatim`、`right_context_ms=640`、Focus Mode オフ）で実施した。
+- 同ブランチ（Issue #130）の `asr_worker/speech_cpp.py` には `transcript_mode`・`chunk_size_ms`・Focus Mode（`--add-voice`/`voice`）・カスタム語彙ブースト（`keywords`/`keywords_guard`）の環境変数フック（`ASR_SPEECH_CPP_TRANSCRIPT_MODE`、`ASR_SPEECH_CPP_CHUNK_SIZE_MS`、`ASR_SPEECH_CPP_FOCUS_VOICE`、`ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST`）が追加済みであり、未接続のまま残るのは `right_context_ms` と `scripts/bench_asr.py` 側の専用 CLI フラグ（`--worker-env` 経由での環境変数指定自体は可能）。
+- また `practical-ja-holdout-v1`（FLEURS + JVNV）は単一話者の朗読・感情発話であり、フィラー除去（`intended`）や重畳発話での話者追従（Focus Mode）を評価するには、別途フィラー付き自由発話や複数話者混合テストセットの整備が必要。
 
 ## 根拠ファイル
 
