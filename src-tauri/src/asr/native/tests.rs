@@ -24,7 +24,11 @@ for line in sys.stdin:
         import threading
         threading.Event().wait()
     if message["type"] == "transcribe":
-        print(json.dumps({"type":"end","id":message["id"],"stop":"complete","text":"restored"}), flush=True)
+        if sys.argv[1] == "echo_options":
+            echo = {k: message[k] for k in ("prompt", "keywords", "keywords_guard", "voice", "transcript_mode", "chunk_size_ms") if k in message}
+            print(json.dumps({"type":"end","id":message["id"],"stop":"complete","text":json.dumps(echo, sort_keys=True, ensure_ascii=False)}, ensure_ascii=False), flush=True)
+        else:
+            print(json.dumps({"type":"end","id":message["id"],"stop":"complete","text":"restored"}), flush=True)
 sys.exit(23)
 "#;
 
@@ -49,6 +53,10 @@ pub(super) fn fixture(root: &Path, mode: &str) -> WorkerCommand {
         model_size: 10,
         japanese_only: true,
         accepts_prompt: false,
+        accepts_keywords: true,
+        transcript_mode: None,
+        chunk_size_ms: None,
+        focus_voice: None,
         bundled_runtime: true,
         cache_home: root.to_path_buf(),
         offline_only: true,
@@ -92,8 +100,17 @@ fn native_is_the_default_and_verifies_every_pinned_file() {
     let command = command_for(None, &haas_settings()).unwrap();
     assert_eq!(command.args[0], "worker");
     assert_eq!(command.args[2..], ["--device", "Vulkan0"]);
+    assert!(command
+        .env
+        .iter()
+        .any(|(k, v)| k == "SPEECH_NO_UPDATE_CHECK" && v == "1"));
     let speech = command.native.unwrap();
     assert!(speech.cpu_fallback);
+    assert!(speech.accepts_keywords);
+    assert!(!speech.accepts_prompt);
+    assert_eq!(speech.transcript_mode, None);
+    assert_eq!(speech.chunk_size_ms, None);
+    assert_eq!(speech.focus_voice, None);
     assert_eq!(speech.artifacts.len(), RUNTIME_FILES.len() + 1);
     let (weights, sha256) = &speech.artifacts[MODEL_ARTIFACT];
     assert!(weights.ends_with("Haas-629M-ja-v1.5-Q8_0.gguf"));
@@ -288,4 +305,158 @@ async fn resumed_worker_is_owned_and_job_close_kills_it() {
     // Keep stdin open so the peer can only leave its read loop when killed.
     let _stdin = child.stdin.take().unwrap();
     timeout(BOUND, child.wait()).await.unwrap().unwrap();
+}
+
+#[test]
+fn v20_protocol_capabilities_are_gated_per_model_and_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let voice_file = root.path().join("speaker.gguf");
+    fs::write(&voice_file, b"voiceprint").unwrap();
+
+    // Haas-ja-v1.5 enables keywords, Focus Mode, transcript_mode, and chunk_size_ms.
+    let mut settings = haas_settings();
+    settings.speech_cpp_transcript_mode = "intended".into();
+    settings.speech_cpp_chunk_size_ms = Some(120);
+    settings.speech_cpp_focus_voice_path = Some(voice_file.to_string_lossy().into_owned());
+    let cmd = command_for(None, &settings).unwrap();
+    assert_eq!(
+        cmd.args[4..],
+        ["--add-voice", &format!("focus={}", voice_file.display())]
+    );
+    let speech = cmd.native.as_ref().unwrap();
+    assert!(speech.accepts_keywords);
+    assert!(!speech.accepts_prompt);
+    assert_eq!(speech.transcript_mode, Some("intended"));
+    assert_eq!(speech.chunk_size_ms, Some(120));
+    assert_eq!(speech.focus_voice.as_deref(), Some("focus"));
+    // CPU fallback preserves --add-voice and all v1.5 options.
+    let fallback = cpu_fallback(&cmd).unwrap();
+    assert_eq!(fallback.args[2..4], ["--device", "CPU"]);
+    assert_eq!(fallback.args[4..], cmd.args[4..]);
+    assert_eq!(
+        fallback.native.as_ref().unwrap().focus_voice.as_deref(),
+        Some("focus")
+    );
+
+    // Disabling custom vocab boost turns off accepts_keywords.
+    settings.speech_cpp_custom_vocab_boost = false;
+    assert!(
+        !command_for(None, &settings)
+            .unwrap()
+            .native
+            .unwrap()
+            .accepts_keywords
+    );
+    settings.speech_cpp_custom_vocab_boost = true;
+
+    // Missing focus voice file is gracefully ignored rather than breaking startup.
+    settings.speech_cpp_focus_voice_path = Some(
+        root.path()
+            .join("missing.gguf")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let missing_cmd = command_for(None, &settings).unwrap();
+    assert!(!missing_cmd.args.iter().any(|arg| arg == "--add-voice"));
+    assert_eq!(missing_cmd.native.unwrap().focus_voice, None);
+    settings.speech_cpp_focus_voice_path = Some(voice_file.to_string_lossy().into_owned());
+
+    // Haas-ja-v1.0 accepts keywords only (no v1.5 Focus Mode, transcript_mode, or chunk_size_ms).
+    settings.model_id = Some("haas-ja-v1.0".into());
+    let v10 = command_for(None, &settings).unwrap();
+    assert!(!v10.args.iter().any(|arg| arg == "--add-voice"));
+    let v10_speech = v10.native.unwrap();
+    assert!(v10_speech.accepts_keywords);
+    assert!(!v10_speech.accepts_prompt);
+    assert_eq!(v10_speech.transcript_mode, None);
+    assert_eq!(v10_speech.chunk_size_ms, None);
+    assert_eq!(v10_speech.focus_voice, None);
+
+    // Parakeet accepts neither prompt nor keywords nor v1.5 options.
+    settings.model_id = Some("parakeet-tdt_ctc-0.6b-ja".into());
+    let parakeet = command_for(None, &settings).unwrap().native.unwrap();
+    assert!(!parakeet.accepts_keywords);
+    assert!(!parakeet.accepts_prompt);
+    assert_eq!(parakeet.transcript_mode, None);
+    assert_eq!(parakeet.chunk_size_ms, None);
+    assert_eq!(parakeet.focus_voice, None);
+
+    // Qwen3-ASR accepts prompt only (no keywords or v1.5 options).
+    settings.model_id = Some("qwen3-asr-0.6b".into());
+    let qwen = command_for(None, &settings).unwrap().native.unwrap();
+    assert!(qwen.accepts_prompt);
+    assert!(!qwen.accepts_keywords);
+    assert_eq!(qwen.transcript_mode, None);
+    assert_eq!(qwen.chunk_size_ms, None);
+    assert_eq!(qwen.focus_voice, None);
+
+    // voice_enroll_command builds `speech voice <haas-v1.5> <wav> <out.gguf> --device cpu`.
+    let ref_wav = root.path().join("ref.wav");
+    let out_gguf = root.path().join("enrolled.gguf");
+    let enroll =
+        voice_enroll_command(&settings, std::slice::from_ref(&ref_wav), &out_gguf).unwrap();
+    assert_eq!(enroll.args[0], "voice");
+    assert!(enroll.args[1].ends_with("Haas-629M-ja-v1.5-Q8_0.gguf"));
+    assert_eq!(enroll.args[2], ref_wav.to_string_lossy());
+    assert_eq!(enroll.args[3], out_gguf.to_string_lossy());
+    assert_eq!(enroll.args[4..], ["--device", "cpu"]);
+
+    // Relative paths for voice_enroll_command and resolve_focus_voice_path are
+    // resolved against current_dir (since speech.exe runs with current_dir = runtime).
+    let cwd = std::env::current_dir().unwrap();
+    let rel_wav = PathBuf::from("rel_ref.wav");
+    let rel_out = PathBuf::from("rel_out.gguf");
+    let rel_enroll =
+        voice_enroll_command(&settings, std::slice::from_ref(&rel_wav), &rel_out).unwrap();
+    assert_eq!(rel_enroll.args[2], cwd.join(&rel_wav).to_string_lossy());
+    assert_eq!(rel_enroll.args[3], cwd.join(&rel_out).to_string_lossy());
+    assert!(!rel_enroll.args[2].starts_with(r"\\?\"));
+
+    let temp_in_cwd = tempfile::Builder::new()
+        .prefix(".test-focus-voice-")
+        .suffix(".gguf")
+        .tempfile_in(&cwd)
+        .unwrap();
+    let rel_name = temp_in_cwd
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let resolved = resolve_focus_voice_path(&rel_name).unwrap();
+    assert_eq!(resolved, cwd.join(&rel_name).to_string_lossy());
+    assert!(!resolved.starts_with(r"\\?\"));
+}
+
+#[tokio::test]
+async fn transcribe_forwards_v20_keywords_focus_mode_transcript_mode_and_chunk_size() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = fixture(root.path(), "echo_options");
+    let speech = cmd.native.as_mut().unwrap();
+    speech.accepts_keywords = true;
+    speech.accepts_prompt = false;
+    speech.transcript_mode = Some("intended");
+    speech.chunk_size_ms = Some(160);
+    speech.focus_voice = Some("focus".into());
+
+    let client = JsonlTranscriber::new(cmd, BOUND, BOUND);
+    client.load("8bit").await.unwrap();
+    let (_sender, cancel) = watch::channel(false);
+    let result = client
+        .transcribe_with_locale(
+            &wav(root.path(), 32),
+            Some("LocalVoice=ローカルボイス\nHaas=ハース"),
+            Some("ja-JP"),
+            cancel,
+        )
+        .await
+        .unwrap();
+    let sent: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(sent["keywords"], "LocalVoice=ローカルボイス\nHaas=ハース");
+    assert_eq!(sent["keywords_guard"], true);
+    assert_eq!(sent["voice"], "focus");
+    assert_eq!(sent["transcript_mode"], "intended");
+    assert_eq!(sent["chunk_size_ms"], 160);
+    assert!(sent.get("prompt").is_none());
+    client.shutdown().await.unwrap();
 }

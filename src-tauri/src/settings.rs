@@ -107,6 +107,32 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
                 .into(),
         );
     }
+    if !types::SPEECH_CPP_TRANSCRIPT_MODES.contains(&settings.speech_cpp_transcript_mode.as_str()) {
+        return Err("speech.cpp transcript mode must be verbatim or intended".into());
+    }
+    if settings
+        .speech_cpp_chunk_size_ms
+        .is_some_and(|ms| !(80..=160).contains(&ms))
+    {
+        return Err("speech.cpp chunk size must be between 80 and 160 ms".into());
+    }
+    if let Some(voice_path) = settings.speech_cpp_focus_voice_path.as_deref() {
+        let trimmed = voice_path.trim();
+        let valid_ext = std::path::Path::new(trimmed)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("gguf"));
+        if trimmed.is_empty()
+            || trimmed.len() > 1024
+            || trimmed.chars().any(char::is_control)
+            || !valid_ext
+        {
+            return Err(
+                "speech.cpp focus voice path must be a non-empty .wav or .gguf file path of at most 1024 characters without control characters"
+                    .into(),
+            );
+        }
+    }
     if !types::CORRECTION_PROVIDERS.contains(&settings.correction_provider.as_str()) {
         return Err("text correction provider must be openai, gemini, or local".into());
     }
@@ -447,5 +473,43 @@ mod tests {
             .validate()
             .unwrap_err()
             .starts_with("translation instruction"));
+    }
+
+    #[test]
+    fn speech_cpp_v20_settings_are_validated() {
+        let mut settings = Settings::default();
+        assert!(settings.speech_cpp_custom_vocab_boost);
+        assert_eq!(settings.speech_cpp_transcript_mode, "verbatim");
+        assert_eq!(settings.speech_cpp_chunk_size_ms, None);
+        assert_eq!(settings.speech_cpp_focus_voice_path, None);
+        assert!(validate(&settings).is_ok());
+
+        settings.speech_cpp_transcript_mode = "intended".into();
+        settings.speech_cpp_chunk_size_ms = Some(120);
+        settings.speech_cpp_focus_voice_path = Some("C:\\voices\\user.gguf".into());
+        assert!(validate(&settings).is_ok());
+
+        settings.speech_cpp_focus_voice_path = Some("C:\\voices\\ref.WAV".into());
+        assert!(validate(&settings).is_ok());
+
+        settings.speech_cpp_transcript_mode = "clean".into();
+        assert!(validate(&settings).unwrap_err().contains("transcript mode"));
+        settings.speech_cpp_transcript_mode = "verbatim".into();
+
+        for bad_chunk in [0, 79, 161, 320] {
+            settings.speech_cpp_chunk_size_ms = Some(bad_chunk);
+            assert!(validate(&settings).unwrap_err().contains("chunk size"));
+        }
+        settings.speech_cpp_chunk_size_ms = Some(80);
+        assert!(validate(&settings).is_ok());
+        settings.speech_cpp_chunk_size_ms = Some(160);
+        assert!(validate(&settings).is_ok());
+
+        for bad_path in ["", "   ", "C:\\voices\\speaker.mp3", "C:\\voices\\a\nb.wav"] {
+            settings.speech_cpp_focus_voice_path = Some(bad_path.into());
+            assert!(validate(&settings)
+                .unwrap_err()
+                .contains("focus voice path"));
+        }
     }
 }

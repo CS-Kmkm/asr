@@ -186,6 +186,20 @@ pub struct Settings {
     /// None preserves ASR_DEVICE from the launch environment for existing users.
     #[serde(default)]
     pub asr_device: Option<AsrDevice>,
+    /// Enables custom vocabulary keyword boosting from user-registered dictionary
+    /// entries on Haas models (speech.cpp). Never sends screen-derived terms.
+    #[serde(default = "default_speech_cpp_custom_vocab_boost")]
+    pub speech_cpp_custom_vocab_boost: bool,
+    /// speech.cpp Haas-ja-v1.5 transcript mode: "verbatim" (default) or "intended".
+    #[serde(default = "default_speech_cpp_transcript_mode")]
+    pub speech_cpp_transcript_mode: String,
+    /// Optional speech.cpp Haas-ja-v1.5 streaming chunk size in ms (80..=160).
+    #[serde(default)]
+    pub speech_cpp_chunk_size_ms: Option<u16>,
+    /// Optional Focus Mode voiceprint (.gguf) or reference recording (.wav) path
+    /// for speech.cpp Haas-ja-v1.5 speaker-focused recognition.
+    #[serde(default)]
+    pub speech_cpp_focus_voice_path: Option<String>,
     #[serde(default = "default_api_base_url")]
     pub api_base_url: String,
     #[serde(default = "default_api_key_env_var")]
@@ -387,6 +401,7 @@ pub const ASR_BACKENDS: [&str; 7] = [
     "mock",
 ];
 pub const SPEECH_CPP_SUPPORTED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+pub const SPEECH_CPP_TRANSCRIPT_MODES: [&str; 2] = ["verbatim", "intended"];
 pub const CORRECTION_PROVIDERS: [&str; 3] = ["openai", "gemini", "local"];
 pub const CORRECTION_MODES: [&str; 2] = ["conservative", "intent_aware"];
 pub const OPENAI_REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -523,6 +538,14 @@ fn default_quiet_mode() -> bool {
     true
 }
 
+fn default_speech_cpp_custom_vocab_boost() -> bool {
+    true
+}
+
+fn default_speech_cpp_transcript_mode() -> String {
+    "verbatim".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let ui_language = default_ui_language();
@@ -567,6 +590,10 @@ impl Default for Settings {
             model_quantization: model_quantization.into(),
             asr_backend: asr_backend.into(),
             asr_device: None,
+            speech_cpp_custom_vocab_boost: default_speech_cpp_custom_vocab_boost(),
+            speech_cpp_transcript_mode: default_speech_cpp_transcript_mode(),
+            speech_cpp_chunk_size_ms: None,
+            speech_cpp_focus_voice_path: None,
             api_base_url: default_api_base_url(),
             api_key_env_var: default_api_key_env_var(),
             text_correction_enabled: false,

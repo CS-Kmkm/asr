@@ -1,0 +1,483 @@
+{
+ "schema": "asr-japanese-comparison/1",
+ "issue": 130,
+ "manifest": "practical-ja-holdout-v1",
+ "manifest_sha256": "019651227d41bf2746740f2f3f78209c130c9c83e4e38d0a14b41eeb7d63d515",
+ "lock_sha256": "5cb5b37badcd736206105b014cf59b3219b46543b1daf0df2eb2f6480728f271",
+ "unique_audio": 200,
+ "warm_repeats": 2,
+ "restarted_process_passes": 1,
+ "accuracy_sample": "first warm output per audio",
+ "timing_scope": "JSONL request/response wall time; includes localhost HTTP for speech.cpp; not stop-to-paste E2E",
+ "gpu_scope": "nvidia-smi 500 ms device-wide samples including other apps and worker startup; baseline is the first sample",
+ "literal_probe_policy": "NFKC/casefold; reference occurrences retained by substring count capped at the reference count; unaligned surface checks only. Negation regex: なかった|ません|ない. Digit regex: [0-9]+(?:[.,][0-9]+)*. Terms are docs/eval_set/terms.txt.",
+ "transcripts_included": false,
+ "models": {
+  "i130-haas-v1.0": {
+   "source_result_sha256": "e2a9de05e1fec09af56e30a347f91b4dea6fe572c8153602965f8d2aec81774f",
+   "backend": "speech-cpp",
+   "model": "speech.cpp:haas-ja-v1.0:Q8_0",
+   "model_revision": "6b965d5007ba780585de51549d57a8c1c0d67c7e",
+   "runtime": "speech.cpp-0.20.0",
+   "worker_health": {
+    "backend": "speech-cpp",
+    "device": "vulkan",
+    "compute_type": "Q8_0",
+    "device_name": "NVIDIA GeForce RTX 3060"
+   },
+   "observed_devices": [
+    {
+     "device": "vulkan",
+     "compute_type": "Q8_0"
+    }
+   ],
+   "overall": {
+    "files": 200,
+    "raw": {
+     "cer": {
+      "errors": 750,
+      "ref_len": 9187,
+      "cer": 0.08163709589637531
+     },
+     "wer": null,
+     "wer_reason": "ja: no word segmentation; CER is primary"
+    },
+    "normalized": {
+     "cer": {
+      "errors": 368,
+      "ref_len": 8511,
+      "cer": 0.04323816237809893
+     },
+     "wer": null,
+     "wer_reason": "ja: no word segmentation; CER is primary"
+    },
+    "speech": {
+     "speech_item_count": 200,
+     "vad_pass_count": 200,
+     "vad_pass_rate": 1.0,
+     "false_rejection_count": 0,
+     "false_rejection_rate": 0.0,
+     "empty_output_count": 0,
+     "empty_output_rate": 0.0,
+     "e2e_cer": 0.04323816237809893,
+     "conditional_passed_cer": 0.04323816237809893
+    },
+    "nonspeech": {
+     "nonspeech_item_count": 0,
+     "nonspeech_vad_pass_count": 0,
+     "nonspeech_vad_pass_rate": null,
+     "nonspeech_hallucination_count": 0,
+     "nonspeech_hallucination_rate": null
+    },
+    "retention": {
+     "number_span_retention": 0.7647058823529411,
+     "number_hits": 39,
+     "number_total": 51,
+     "negation_retention": 1.0,
+     "negation_hits": 52,
+     "negation_total": 52
+    }
+   },
+   "groups": [
+    {
+     "source": "fleurs",
+     "language": "ja-JP",
+     "files": 100,
+     "raw": {
+      "cer": {
+       "errors": 364,
+       "ref_len": 5383,
+       "cer": 0.06762028608582575
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "normalized": {
+      "cer": {
+       "errors": 203,
+       "ref_len": 5034,
+       "cer": 0.040325784664282875
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "speech": {
+      "speech_item_count": 100,
+      "vad_pass_count": 100,
+      "vad_pass_rate": 1.0,
+      "false_rejection_count": 0,
+      "false_rejection_rate": 0.0,
+      "empty_output_count": 0,
+      "empty_output_rate": 0.0,
+      "e2e_cer": 0.040325784664282875,
+      "conditional_passed_cer": 0.040325784664282875
+     },
+     "nonspeech": {
+      "nonspeech_item_count": 0,
+      "nonspeech_vad_pass_count": 0,
+      "nonspeech_vad_pass_rate": null,
+      "nonspeech_hallucination_count": 0,
+      "nonspeech_hallucination_rate": null
+     },
+     "retention": {
+      "number_span_retention": 0.7755102040816326,
+      "number_hits": 38,
+      "number_total": 49,
+      "negation_retention": 1.0,
+      "negation_hits": 18,
+      "negation_total": 18
+     }
+    },
+    {
+     "source": "jvnv",
+     "language": "ja-JP",
+     "files": 100,
+     "raw": {
+      "cer": {
+       "errors": 386,
+       "ref_len": 3804,
+       "cer": 0.10147213459516298
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "normalized": {
+      "cer": {
+       "errors": 165,
+       "ref_len": 3477,
+       "cer": 0.04745470232959448
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "speech": {
+      "speech_item_count": 100,
+      "vad_pass_count": 100,
+      "vad_pass_rate": 1.0,
+      "false_rejection_count": 0,
+      "false_rejection_rate": 0.0,
+      "empty_output_count": 0,
+      "empty_output_rate": 0.0,
+      "e2e_cer": 0.04745470232959448,
+      "conditional_passed_cer": 0.04745470232959448
+     },
+     "nonspeech": {
+      "nonspeech_item_count": 0,
+      "nonspeech_vad_pass_count": 0,
+      "nonspeech_vad_pass_rate": null,
+      "nonspeech_hallucination_count": 0,
+      "nonspeech_hallucination_rate": null
+     },
+     "retention": {
+      "number_span_retention": 0.5,
+      "number_hits": 1,
+      "number_total": 2,
+      "negation_retention": 1.0,
+      "negation_hits": 34,
+      "negation_total": 34
+     }
+    }
+   ],
+   "warm_wall_ms": {
+    "count": 400,
+    "min": 30.46390000235988,
+    "p50": 83.61760000116192,
+    "p95": 128.36572999949567,
+    "max": 207.42900000186637
+   },
+   "warm_wall_ms_by_audio_duration": {
+    "<5s": {
+     "count": 6,
+     "min": 30.46390000235988,
+     "p50": 37.30894999898737,
+     "p95": 41.681175000121584,
+     "max": 42.54729999956908
+    },
+    "5-10s": {
+     "count": 206,
+     "min": 48.56629999994766,
+     "p50": 74.40610000412562,
+     "p95": 86.41165000153705,
+     "max": 92.68039999733446
+    },
+    ">=10s": {
+     "count": 188,
+     "min": 53.728200000477955,
+     "p50": 101.54514999885578,
+     "p95": 142.17504999905944,
+     "max": 207.42900000186637
+    }
+   },
+   "warm_real_time_factor": {
+    "count": 400,
+    "min": 0.004955716311939041,
+    "p50": 0.007970673997050322,
+    "p95": 0.012044784413526237,
+    "max": 0.014907174329567787
+   },
+   "load_request_ms": {
+    "count": 1,
+    "min": 3005.488199996762,
+    "p50": 3005.488199996762,
+    "p95": 3005.488199996762,
+    "max": 3005.488199996762
+   },
+   "first_request_after_restart_wall_ms": 156.352700003481,
+   "completed_requests": 600,
+   "failed_requests": 0,
+   "empty_first_outputs": 0,
+   "literal_probes": {
+    "digits": {
+     "reference_occurrences": 53,
+     "retained_occurrences": 41,
+     "items": 35
+    },
+    "negation": {
+     "reference_occurrences": 52,
+     "retained_occurrences": 52,
+     "items": 42
+    },
+    "terms": {
+     "reference_occurrences": 0,
+     "retained_occurrences": 0,
+     "items": 0
+    }
+   },
+   "gpu_memory_used_mib_baseline": 1686.0,
+   "gpu_memory_used_mib_max": 3010.0
+  },
+  "i130-haas-v1.5": {
+   "source_result_sha256": "0717625473061248fdf7266d22135bae8ad942d90201f5e8ea972971a634efb3",
+   "backend": "speech-cpp",
+   "model": "speech.cpp:haas-ja-v1.5:Q8_0",
+   "model_revision": "ddee7137f2df76c246607664c136d2a29aba30a2",
+   "runtime": "speech.cpp-0.20.0",
+   "worker_health": {
+    "backend": "speech-cpp",
+    "device": "vulkan",
+    "compute_type": "Q8_0",
+    "device_name": "NVIDIA GeForce RTX 3060"
+   },
+   "observed_devices": [
+    {
+     "device": "vulkan",
+     "compute_type": "Q8_0"
+    }
+   ],
+   "overall": {
+    "files": 200,
+    "raw": {
+     "cer": {
+      "errors": 657,
+      "ref_len": 9187,
+      "cer": 0.07151409600522478
+     },
+     "wer": null,
+     "wer_reason": "ja: no word segmentation; CER is primary"
+    },
+    "normalized": {
+     "cer": {
+      "errors": 374,
+      "ref_len": 8511,
+      "cer": 0.04394313241687228
+     },
+     "wer": null,
+     "wer_reason": "ja: no word segmentation; CER is primary"
+    },
+    "speech": {
+     "speech_item_count": 200,
+     "vad_pass_count": 200,
+     "vad_pass_rate": 1.0,
+     "false_rejection_count": 0,
+     "false_rejection_rate": 0.0,
+     "empty_output_count": 0,
+     "empty_output_rate": 0.0,
+     "e2e_cer": 0.04394313241687228,
+     "conditional_passed_cer": 0.04394313241687228
+    },
+    "nonspeech": {
+     "nonspeech_item_count": 0,
+     "nonspeech_vad_pass_count": 0,
+     "nonspeech_vad_pass_rate": null,
+     "nonspeech_hallucination_count": 0,
+     "nonspeech_hallucination_rate": null
+    },
+    "retention": {
+     "number_span_retention": 0.7254901960784313,
+     "number_hits": 37,
+     "number_total": 51,
+     "negation_retention": 1.0,
+     "negation_hits": 52,
+     "negation_total": 52
+    }
+   },
+   "groups": [
+    {
+     "source": "fleurs",
+     "language": "ja-JP",
+     "files": 100,
+     "raw": {
+      "cer": {
+       "errors": 323,
+       "ref_len": 5383,
+       "cer": 0.06000371540033438
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "normalized": {
+      "cer": {
+       "errors": 215,
+       "ref_len": 5034,
+       "cer": 0.042709574890742945
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "speech": {
+      "speech_item_count": 100,
+      "vad_pass_count": 100,
+      "vad_pass_rate": 1.0,
+      "false_rejection_count": 0,
+      "false_rejection_rate": 0.0,
+      "empty_output_count": 0,
+      "empty_output_rate": 0.0,
+      "e2e_cer": 0.042709574890742945,
+      "conditional_passed_cer": 0.042709574890742945
+     },
+     "nonspeech": {
+      "nonspeech_item_count": 0,
+      "nonspeech_vad_pass_count": 0,
+      "nonspeech_vad_pass_rate": null,
+      "nonspeech_hallucination_count": 0,
+      "nonspeech_hallucination_rate": null
+     },
+     "retention": {
+      "number_span_retention": 0.7142857142857143,
+      "number_hits": 35,
+      "number_total": 49,
+      "negation_retention": 1.0,
+      "negation_hits": 18,
+      "negation_total": 18
+     }
+    },
+    {
+     "source": "jvnv",
+     "language": "ja-JP",
+     "files": 100,
+     "raw": {
+      "cer": {
+       "errors": 334,
+       "ref_len": 3804,
+       "cer": 0.08780231335436382
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "normalized": {
+      "cer": {
+       "errors": 159,
+       "ref_len": 3477,
+       "cer": 0.0457290767903365
+      },
+      "wer": null,
+      "wer_reason": "ja: no word segmentation; CER is primary"
+     },
+     "speech": {
+      "speech_item_count": 100,
+      "vad_pass_count": 100,
+      "vad_pass_rate": 1.0,
+      "false_rejection_count": 0,
+      "false_rejection_rate": 0.0,
+      "empty_output_count": 0,
+      "empty_output_rate": 0.0,
+      "e2e_cer": 0.0457290767903365,
+      "conditional_passed_cer": 0.0457290767903365
+     },
+     "nonspeech": {
+      "nonspeech_item_count": 0,
+      "nonspeech_vad_pass_count": 0,
+      "nonspeech_vad_pass_rate": null,
+      "nonspeech_hallucination_count": 0,
+      "nonspeech_hallucination_rate": null
+     },
+     "retention": {
+      "number_span_retention": 1.0,
+      "number_hits": 2,
+      "number_total": 2,
+      "negation_retention": 1.0,
+      "negation_hits": 34,
+      "negation_total": 34
+     }
+    }
+   ],
+   "warm_wall_ms": {
+    "count": 400,
+    "min": 33.77660000114702,
+    "p50": 84.84484999644337,
+    "p95": 135.36944000079527,
+    "max": 242.33349999849452
+   },
+   "warm_wall_ms_by_audio_duration": {
+    "<5s": {
+     "count": 6,
+     "min": 33.77660000114702,
+     "p50": 36.697299998195376,
+     "p95": 52.215275003618444,
+     "max": 56.6469000041252
+    },
+    "5-10s": {
+     "count": 206,
+     "min": 48.466000000189524,
+     "p50": 71.26350000180537,
+     "p95": 96.54377500010014,
+     "max": 242.33349999849452
+    },
+    ">=10s": {
+     "count": 188,
+     "min": 66.87090000195894,
+     "p50": 102.09759999997914,
+     "p95": 148.37157000038133,
+     "max": 188.21689999458613
+    }
+   },
+   "warm_real_time_factor": {
+    "count": 400,
+    "min": 0.004779918439814686,
+    "p50": 0.008038013117728867,
+    "p95": 0.012452869694729382,
+    "max": 0.03858429694472995
+   },
+   "load_request_ms": {
+    "count": 1,
+    "min": 2279.4053999969037,
+    "p50": 2279.4053999969037,
+    "p95": 2279.4053999969037,
+    "max": 2279.4053999969037
+   },
+   "first_request_after_restart_wall_ms": 147.83959999476792,
+   "completed_requests": 600,
+   "failed_requests": 0,
+   "empty_first_outputs": 0,
+   "literal_probes": {
+    "digits": {
+     "reference_occurrences": 53,
+     "retained_occurrences": 38,
+     "items": 35
+    },
+    "negation": {
+     "reference_occurrences": 52,
+     "retained_occurrences": 52,
+     "items": 42
+    },
+    "terms": {
+     "reference_occurrences": 0,
+     "retained_occurrences": 0,
+     "items": 0
+    }
+   },
+   "gpu_memory_used_mib_baseline": 1743.0,
+   "gpu_memory_used_mib_max": 3158.0
+  }
+ }
+}

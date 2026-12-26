@@ -275,6 +275,39 @@ fn python_worker_command(settings: &Settings, speech_key: Option<String>) -> Wor
     {
         command.env.push(("ASR_MODEL_ID".into(), model_id.into()));
     }
+    if settings.asr_backend == "speech-cpp" {
+        command.env.push((
+            "ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST".into(),
+            if settings.speech_cpp_custom_vocab_boost {
+                "1"
+            } else {
+                "0"
+            }
+            .into(),
+        ));
+        if settings.speech_cpp_transcript_mode == "intended" {
+            command
+                .env
+                .push(("ASR_SPEECH_CPP_TRANSCRIPT_MODE".into(), "intended".into()));
+        }
+        if let Some(chunk_ms) = settings
+            .speech_cpp_chunk_size_ms
+            .filter(|ms| (80..=160).contains(ms))
+        {
+            command
+                .env
+                .push(("ASR_SPEECH_CPP_CHUNK_SIZE_MS".into(), chunk_ms.to_string()));
+        }
+        if let Some(voice_path) = settings
+            .speech_cpp_focus_voice_path
+            .as_deref()
+            .and_then(asr::native::resolve_focus_voice_path)
+        {
+            command
+                .env
+                .push(("ASR_SPEECH_CPP_FOCUS_VOICE".into(), voice_path));
+        }
+    }
     if settings.asr_backend == "openai-compatible" {
         command.env.push((
             "ASR_API_BASE_URL".into(),
@@ -1018,6 +1051,59 @@ mod model_configuration_tests {
     fn default_model_does_not_override_worker_environment() {
         let command = worker_command_for_settings(&whisper_settings());
         assert!(!command.env.iter().any(|(key, _)| key == "ASR_MODEL_ID"));
+    }
+
+    #[test]
+    fn python_worker_command_forwards_speech_cpp_v20_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let voice_file = temp.path().join("speaker.gguf");
+        std::fs::write(&voice_file, b"voiceprint").unwrap();
+
+        let mut settings = Settings {
+            asr_backend: "speech-cpp".into(),
+            model_id: Some("haas-ja-v1.5".into()),
+            ..Settings::default()
+        };
+        let default_cmd = python_worker_command(&settings, None);
+        assert!(default_cmd
+            .env
+            .iter()
+            .any(|(k, v)| k == "ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST" && v == "1"));
+        assert!(!default_cmd
+            .env
+            .iter()
+            .any(|(k, _)| k == "ASR_SPEECH_CPP_TRANSCRIPT_MODE"));
+        assert!(!default_cmd
+            .env
+            .iter()
+            .any(|(k, _)| k == "ASR_SPEECH_CPP_CHUNK_SIZE_MS"));
+        assert!(!default_cmd
+            .env
+            .iter()
+            .any(|(k, _)| k == "ASR_SPEECH_CPP_FOCUS_VOICE"));
+
+        settings.speech_cpp_custom_vocab_boost = false;
+        settings.speech_cpp_transcript_mode = "intended".into();
+        settings.speech_cpp_chunk_size_ms = Some(120);
+        settings.speech_cpp_focus_voice_path = Some(voice_file.to_string_lossy().into_owned());
+        let configured_cmd = python_worker_command(&settings, None);
+        assert!(configured_cmd
+            .env
+            .iter()
+            .any(|(k, v)| k == "ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST" && v == "0"));
+        assert!(configured_cmd
+            .env
+            .iter()
+            .any(|(k, v)| k == "ASR_SPEECH_CPP_TRANSCRIPT_MODE" && v == "intended"));
+        assert!(configured_cmd
+            .env
+            .iter()
+            .any(|(k, v)| k == "ASR_SPEECH_CPP_CHUNK_SIZE_MS" && v == "120"));
+        assert!(configured_cmd
+            .env
+            .iter()
+            .any(|(k, v)| k == "ASR_SPEECH_CPP_FOCUS_VOICE" && v == &voice_file.to_string_lossy()));
+        assert_ne!(default_cmd, configured_cmd);
     }
 
     #[test]

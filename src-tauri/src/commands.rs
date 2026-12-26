@@ -1210,9 +1210,10 @@ async fn start_owned_recording(
         let app = app.clone();
         let context = app_context::asr_prompt_context(take_mode, app_context.as_ref()).cloned();
         let backend = settings.asr_backend.clone();
+        let model_id = settings.model_id.clone();
         tokio::task::spawn_blocking(move || {
             app.state::<Storage>()
-                .dictionary_asr_prompt_for(context.as_ref(), &backend)
+                .dictionary_asr_prompt_for_model(context.as_ref(), &backend, model_id.as_deref())
                 .unwrap_or_default()
         })
     };

@@ -325,9 +325,10 @@ impl RecordingDriver for Desktop<'_> {
             .map_err(|_| "target service is unavailable".to_string())?
             .clone();
         let prompt = storage
-            .dictionary_asr_prompt_for(
+            .dictionary_asr_prompt_for_model(
                 crate::app_context::asr_prompt_context(mode, app_context.as_ref()),
                 &settings.asr_backend,
+                settings.model_id.as_deref(),
             )
             .unwrap_or_default();
         let metrics = storage.metrics_for(
