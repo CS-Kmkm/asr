@@ -101,7 +101,10 @@ async fn finish_owned(
         stop_timings: _,
         trace,
         smart_route,
+        screen_context,
+        mut prefix_state,
     } = take;
+    let prefix_state_id = prefix_state.as_ref().map(super::PrefixStateLease::id);
     let metrics = storage.metrics_for(mode, app_context::history_category(app_context.as_ref()));
     let duration_ms = artifact.duration.as_millis() as u64;
     let (cancel_message, cancel_error) = cancellation_copy(mode);
@@ -138,6 +141,13 @@ async fn finish_owned(
         );
     }
     let streamed_into_target = draft.pasted;
+    // Read once: both the bypass check and the correction request use them.
+    let correction_hints = if mode != PipelineMode::Translate && settings.text_correction_enabled
+    {
+        super::speculative::correction_hints(storage, &transcript.text, app_context.as_ref())
+    } else {
+        Vec::new()
+    };
     if mode == PipelineMode::Translate {
         let Some(target_language) = translation_target.as_deref() else {
             // Startup publishes the target with the session. If it is missing,
@@ -180,11 +190,12 @@ async fn finish_owned(
         );
         let translation_started = Instant::now();
         llm_provider = Some(settings.correction_provider.clone());
-        let result = correction::translate_voice_request(
+        let result = correction::translate_voice_request_with_prefix_state(
             &settings,
             &transcript.text,
             target_language,
             automatic,
+            prefix_state_id,
             correction_cancel,
             |delta| {
                 note_first_output(&mut first_output_ms, translation_started, delta);
@@ -192,6 +203,7 @@ async fn finish_owned(
             },
         )
         .await;
+        super::keep_used_prefix_state(&mut prefix_state, &result);
         let translation_ms = translation_started.elapsed().as_millis() as i64;
         trace.span(TakeSpan::Ai, translation_ms);
         // A failed or cancelled request has no comparable first output.
@@ -235,9 +247,20 @@ async fn finish_owned(
                 );
             }
         }
+    } else if settings.text_correction_enabled
+        && settings.correction_provider == "local"
+        && correction::should_bypass_local_correction(
+            &transcript.text,
+            &correction_hints,
+            correction::allowed_screen_identifiers(&settings, screen_context.as_ref()),
+        )
+    {
+        // A short, clean utterance has nothing a local model could safely
+        // change: only the deterministic dictionary applies.
+        final_text = correction::apply_deterministic_dictionary(&transcript.text, &correction_hints);
+        processed_text = (final_text != transcript.text).then(|| final_text.clone());
+        emit_correction_preview(app, &final_text, "final");
     } else if settings.text_correction_enabled {
-        let correction_hints =
-            super::speculative::correction_hints(storage, &transcript.text, app_context.as_ref());
         emit_correction_preview(app, &transcript.text, "draft");
         if streamed_into_target {
             emit_state(
@@ -275,6 +298,8 @@ async fn finish_owned(
             None => None,
         };
         let speculative_hit = adopted.is_some();
+        // Prefix-state reuse is reported for diagnostics only.
+        let mut prefix_usage = None;
         let result = match adopted {
             Some(adopted) => {
                 // Span only: a clamped wait is not comparable with the
@@ -285,20 +310,35 @@ async fn finish_owned(
                 Ok(adopted.text)
             }
             None => {
-                correction::correct_transcript(
+                let result = correction::correct_transcript_with_context(
                     &settings,
                     &transcript.text,
                     &correction_hints,
                     style_guidance.as_deref(),
+                    screen_context.as_ref(),
+                    prefix_state_id,
+                    &mut prefix_usage,
                     correction_cancel,
                     |delta| {
                         note_first_output(&mut first_output_ms, correction_started, delta);
                         emit_correction_preview(app, delta, "streaming");
                     },
                 )
-                .await
+                .await;
+                super::keep_used_prefix_state(&mut prefix_state, &result);
+                result
             }
         };
+        // Only the reuse result is recorded: never the state ID or screen text.
+        if let Some(usage) = &prefix_usage {
+            let _ = metrics.add_metric(
+                "prefix_state_usage",
+                Some(settings.correction_provider.as_str()),
+                None,
+                true,
+                Some(usage.result.as_str()),
+            );
+        }
         let correction_ms = correction_started.elapsed().as_millis() as i64;
         trace.span(TakeSpan::Ai, correction_ms);
         first_output_ms = first_output_ms.filter(|_| result.is_ok());
@@ -322,7 +362,11 @@ async fn finish_owned(
             Err(error) => {
                 correction_failed = true;
                 correction_output_limit = output_limit_inserted_message(&error);
-                emit_correction_preview(app, &transcript.text, "fallback");
+                // The safe fallback still applies unambiguous dictionary
+                // spellings; it never needs the model.
+                final_text =
+                    correction::apply_deterministic_dictionary(&transcript.text, &correction_hints);
+                emit_correction_preview(app, &final_text, "fallback");
                 let _ = metrics.add_metric(
                     "text_correction",
                     Some(settings.correction_provider.as_str()),

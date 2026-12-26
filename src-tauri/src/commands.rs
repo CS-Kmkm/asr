@@ -965,6 +965,7 @@ async fn start_claimed_recording(
         // The recording keeps the lifecycle until it is stopped or cancelled.
         Ok(()) => std::mem::forget(guard),
         Err(ref error) => {
+            crate::pipeline::discard_screen_prefill(&services, operation_id);
             crate::pipeline::take_trace::PENDING
                 .end(operation_id, services.lifecycle.is_cancelled(operation_id));
             let (cancel_message, _) = cancellation_copy(mode);
@@ -1182,6 +1183,25 @@ async fn start_owned_recording(
     );
     let app_context = context_target.and_then(app_context::from_target);
     services.observe_app_context(&app, app_context.as_ref());
+    // Screen vocabulary and the provider's system-prompt prefill start now,
+    // off this path, so both are ready by the time the take is recognized.
+    // Translate and Edit always use the provider; Dictate only to correct.
+    if !dictation_test
+        && match take_mode {
+            PipelineMode::Dictate => settings.text_correction_enabled,
+            PipelineMode::Translate | PipelineMode::Edit => true,
+            PipelineMode::Ask | PipelineMode::SelectedText => false,
+        }
+    {
+        crate::pipeline::start_screen_prefill(
+            &services,
+            operation_id,
+            &settings,
+            take_mode,
+            context_target,
+            app_context.as_ref(),
+        );
+    }
     // The dictionary prompt is a local read that depends only on the mode,
     // the app context and the backend. It loads while the model readiness
     // wait, the input-monitor start and the start cue run, and is awaited
@@ -2620,6 +2640,8 @@ pub(crate) async fn cancel_recording(
     if cancelled.is_none() {
         return Ok(());
     }
+    // A cancelled take's in-flight prefill stops and its state is released.
+    crate::pipeline::discard_cancelled_screen_prefill(&services);
     recording_overlay::set_interactive(&app, false);
     if cancelled == Some(PipelinePhase::Recording) {
         play_stop_cue(

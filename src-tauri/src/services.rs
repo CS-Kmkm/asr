@@ -76,6 +76,12 @@ pub(crate) struct Services {
     /// Whether this app holds the Esc cancel chord. Locked before
     /// `shortcut_routes` whenever both are needed.
     pub(crate) cancel_chord_registered: Mutex<bool>,
+    /// Prefix-state client of the local AI server; remembers servers
+    /// without the extension.
+    pub(crate) prefix_state_client: Arc<crate::correction::PrefixStateClient>,
+    /// The press-time screen capture and prefill of the current take.
+    /// Memory only: screen text and state IDs are never logged or stored.
+    pub(crate) screen_prefill: Mutex<Option<crate::pipeline::ScreenPrefillHandle>>,
 }
 
 impl Services {
@@ -119,6 +125,8 @@ impl Services {
             settings_update: tokio::sync::Mutex::new(()),
             microphone_test: tokio::sync::Mutex::new(MicrophoneTestState::default()),
             cancel_chord_registered: Mutex::new(false),
+            prefix_state_client: Arc::new(crate::correction::PrefixStateClient::new()),
+            screen_prefill: Mutex::new(None),
         }
     }
 
@@ -167,6 +175,12 @@ impl Services {
         if let Ok(mut language) = self.voice_translation_target.lock() {
             language.take();
         }
+        let prefill = self
+            .screen_prefill
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        drop(prefill);
         let _ = self.transcriber.shutdown().await;
         crate::local_llm::stop().await;
     }

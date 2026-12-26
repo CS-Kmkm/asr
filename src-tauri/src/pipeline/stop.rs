@@ -88,6 +88,9 @@ struct Captured {
     edit_session: Option<EditSession>,
     ask_session: Option<AskSession>,
     smart_route: Option<SmartRoute>,
+    /// The press-time screen capture and prefill, still running in parallel
+    /// with recognition. Dropping it cancels the prefill.
+    screen_prefill: Option<super::ScreenPrefillHandle>,
 }
 
 impl RecordingEvents for Desktop<'_> {
@@ -138,6 +141,11 @@ impl RecordingDriver for Desktop<'_> {
             storage,
             ..
         } = *self;
+        // Claimed first, so every early return below cancels it.
+        let screen_prefill = self
+            .operation_id
+            .get()
+            .and_then(|&id| super::take_screen_prefill(services, id));
         let (live_task, edit_session, ask_session, translation_target) = take_published_sessions(
             &services.live,
             &services.edit,
@@ -255,6 +263,7 @@ impl RecordingDriver for Desktop<'_> {
             edit_session,
             ask_session,
             smart_route,
+            screen_prefill,
         })
     }
     fn transcription_message(&self, capture: &Captured, reason: StopReason) -> &'static str {
@@ -303,6 +312,7 @@ impl RecordingDriver for Desktop<'_> {
             edit_session,
             ask_session,
             smart_route,
+            screen_prefill,
             ..
         } = capture;
         let mode = smart_route.map_or(mode, SmartRoute::mode);
@@ -560,6 +570,11 @@ impl RecordingDriver for Desktop<'_> {
             ),
             ..stop_timings
         };
+        // Usually finished during recognition; never waited on for long.
+        let screen_prefill = match screen_prefill {
+            Some(handle) => handle.resolve(super::SCREEN_PREFILL_STOP_WAIT).await,
+            None => super::ScreenPrefillResult::default(),
+        };
         let take = RecordedTake {
             automatic: false,
             settings,
@@ -576,6 +591,8 @@ impl RecordingDriver for Desktop<'_> {
             stop_timings,
             trace: trace.clone(),
             smart_route,
+            screen_context: screen_prefill.screen_context,
+            prefix_state: screen_prefill.prefix_state,
         };
         Ok((
             take,

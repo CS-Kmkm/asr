@@ -43,8 +43,12 @@ pub(crate) async fn finish(
         app_context,
         trace,
         smart_route,
+        mut prefix_state,
         ..
     } = take;
+    // The lease lives until this function returns, past the edit request,
+    // and is released then unless the request used it.
+    let prefix_state_id = prefix_state.as_ref().map(super::PrefixStateLease::id);
     let metrics = storage.metrics_for(
         crate::state::PipelineMode::Edit,
         crate::app_context::history_category(app_context.as_ref()),
@@ -81,15 +85,17 @@ pub(crate) async fn finish(
     .await
     .ok_or("editing was cancelled")?;
     let edit_started = Instant::now();
-    let edit_result = correction::edit_selected_text(
+    let edit_result = correction::edit_selected_text_with_prefix_state(
         &settings,
         &source_text,
         &instruction_text,
         personalization.prompt(),
+        prefix_state_id,
         correction_cancel,
         |delta| emit_correction_preview(app, delta, "streaming"),
     )
     .await;
+    super::keep_used_prefix_state(&mut prefix_state, &edit_result);
     trace.span_since(TakeSpan::Ai, edit_started);
     let edited = match edit_result {
         Ok(edited) => edited,

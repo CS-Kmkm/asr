@@ -1,6 +1,9 @@
 //! Decisions shared by initial processing and History reprocessing.
 pub(crate) mod model_load;
-use crate::correction::CorrectionError;
+use crate::correction::{CorrectionError, PrefillOutcome, PrefixStateClient};
+use crate::{injection::TargetWindow, state::PipelineMode, types::Settings};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::watch;
 
 #[derive(Debug)]
 pub(crate) enum AiStageResult {
@@ -58,6 +61,255 @@ struct RecordedTake {
     trace: take_trace::TakeTrace,
     /// The Smart Dictate/Edit route chosen at the press, if any.
     smart_route: Option<crate::smart_dictate::SmartRoute>,
+    /// Screen text read at the press of a Dictate take; memory only.
+    screen_context: Option<crate::injection::ScreenContext>,
+    /// The prefix state prefilled at the press, released when the take ends.
+    prefix_state: Option<PrefixStateLease>,
+}
+
+/// UI Automation budget of the press-time screen capture.
+const SCREEN_CAPTURE_BUDGET: Duration = Duration::from_millis(25);
+/// How long a prefilled prefix state lives on the server without a release.
+const PREFIX_STATE_TTL_MS: u64 = 120_000;
+/// How long the stop path waits, after recognition, for a press-time screen
+/// capture or prefill that has not finished. A take is never delayed longer
+/// for an optimization: an unfinished prefill is cancelled instead.
+const SCREEN_PREFILL_STOP_WAIT: Duration = Duration::from_millis(100);
+
+/// A prefix state of the local server, released (best effort) when dropped
+/// unless disarmed. The ID is never logged or stored.
+pub(crate) struct PrefixStateLease {
+    client: Arc<PrefixStateClient>,
+    base_url: String,
+    state_id: String,
+}
+
+impl PrefixStateLease {
+    fn id(&self) -> &str {
+        &self.state_id
+    }
+
+    /// Keeps the state on the server after a chat request has used it, so a
+    /// later utterance with the same prefix can reuse it until its TTL ends.
+    pub(crate) fn disarm(&mut self) {
+        self.state_id.clear();
+    }
+}
+
+/// Disarms `lease` once a chat request has run with it. A cancelled request
+/// leaves it armed, so the take releases it when dropped.
+fn keep_used_prefix_state<T>(
+    lease: &mut Option<PrefixStateLease>,
+    result: &Result<T, CorrectionError>,
+) {
+    if !matches!(result, Err(CorrectionError::Cancelled)) {
+        if let Some(lease) = lease {
+            lease.disarm();
+        }
+    }
+}
+
+impl Drop for PrefixStateLease {
+    fn drop(&mut self) {
+        if self.state_id.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        let base_url = std::mem::take(&mut self.base_url);
+        let state_id = std::mem::take(&mut self.state_id);
+        tauri::async_runtime::spawn(async move { client.release(&base_url, &state_id).await });
+    }
+}
+
+/// What the press-time task of a take produced.
+#[derive(Default)]
+pub(crate) struct ScreenPrefillResult {
+    pub(crate) screen_context: Option<crate::injection::ScreenContext>,
+    pub(crate) prefix_state: Option<PrefixStateLease>,
+}
+
+/// The press-time screen capture and prefix-state prefill of one take.
+/// Dropping it cancels an in-flight prefill; a state that still becomes
+/// ready is released when the task's result is dropped.
+pub(crate) struct ScreenPrefillHandle {
+    operation_id: u64,
+    cancel: watch::Sender<bool>,
+    task: tauri::async_runtime::JoinHandle<ScreenPrefillResult>,
+}
+
+impl Drop for ScreenPrefillHandle {
+    fn drop(&mut self) {
+        self.cancel.send_replace(true);
+    }
+}
+
+impl ScreenPrefillHandle {
+    /// The result if the task finishes within `wait`; otherwise nothing, and
+    /// dropping the handle cancels the prefill.
+    async fn resolve(mut self, wait: Duration) -> ScreenPrefillResult {
+        match tokio::time::timeout(wait, &mut self.task).await {
+            Ok(Ok(result)) => result,
+            _ => ScreenPrefillResult::default(),
+        }
+    }
+}
+
+/// Starts the screen capture (Dictate only) and the prefix-state prefill of
+/// a take at its press, replacing (and so cancelling) any stale handle. Never
+/// blocks the press. Screen terms reach only the correction prompt, never
+/// the ASR prompt or keywords.
+pub(crate) fn start_screen_prefill(
+    services: &crate::Services,
+    operation_id: u64,
+    settings: &Settings,
+    mode: PipelineMode,
+    target: Option<&TargetWindow>,
+    app_context: Option<&crate::types::AppContext>,
+) {
+    let style_guidance = match mode {
+        PipelineMode::Dictate => speculative::style_guidance(settings, app_context),
+        PipelineMode::Edit => crate::personalization::resolve_profile_for(
+            settings,
+            app_context,
+            crate::types::DictionaryMode::Edit,
+        )
+        .map(|profile| crate::personalization::action_guidance(&profile)),
+        _ => None,
+    };
+    let target = target
+        .filter(|target| {
+            mode == PipelineMode::Dictate
+                && !target.is_secure
+                && !target.is_this_app()
+                && crate::injection::screen_context_allowed_for_provider(
+                    &settings.correction_provider,
+                    &settings.local_correction_base_url,
+                    settings.cloud_screen_context_consent,
+                )
+        })
+        .cloned();
+    let (cancel, cancel_rx) = watch::channel(false);
+    let task = tauri::async_runtime::spawn(screen_prefill(
+        services.prefix_state_client.clone(),
+        settings.clone(),
+        mode,
+        target,
+        style_guidance,
+        cancel_rx,
+    ));
+    let handle = ScreenPrefillHandle {
+        operation_id,
+        cancel,
+        task,
+    };
+    let stale = services
+        .screen_prefill
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.replace(handle));
+    drop(stale);
+}
+
+async fn screen_prefill(
+    client: Arc<PrefixStateClient>,
+    settings: Settings,
+    mode: PipelineMode,
+    target: Option<TargetWindow>,
+    style_guidance: Option<String>,
+    cancel: watch::Receiver<bool>,
+) -> ScreenPrefillResult {
+    let screen_context = match target {
+        Some(target) => tokio::task::spawn_blocking(move || {
+            crate::injection::capture_screen_context(&target, SCREEN_CAPTURE_BUDGET)
+        })
+        .await
+        .ok()
+        .filter(|context| !context.identifiers.is_empty() || !context.window_title.is_empty()),
+        None => None,
+    };
+    let mut result = ScreenPrefillResult {
+        screen_context,
+        prefix_state: None,
+    };
+    let base_url = settings.local_correction_base_url.trim();
+    if settings.correction_provider != "local" || client.is_unsupported(base_url) {
+        return result;
+    }
+    let screen_block =
+        crate::correction::prefill_screen_block(&settings, result.screen_context.as_ref());
+    // A prompt too long with screen text is retried once without it.
+    let attempts = [screen_block.as_deref(), None];
+    let attempts = if screen_block.is_some() {
+        &attempts[..]
+    } else {
+        &attempts[1..]
+    };
+    for &block in attempts {
+        if *cancel.borrow() {
+            break;
+        }
+        let Some(prompt) = crate::correction::prefill_system_prompt(
+            &settings,
+            mode,
+            style_guidance.as_deref(),
+            block,
+        ) else {
+            break;
+        };
+        match client
+            .prefill_outcome(
+                base_url,
+                settings.local_correction_model.trim(),
+                &prompt,
+                false,
+                PREFIX_STATE_TTL_MS,
+                cancel.clone(),
+            )
+            .await
+        {
+            PrefillOutcome::Ready(state) => {
+                result.prefix_state = Some(PrefixStateLease {
+                    client: client.clone(),
+                    base_url: base_url.to_owned(),
+                    state_id: state.state_id,
+                });
+                break;
+            }
+            PrefillOutcome::TooLong => continue,
+            PrefillOutcome::Unsupported | PrefillOutcome::Skipped => break,
+        }
+    }
+    result
+}
+
+/// Takes the press-time handle of `operation_id`, leaving another take's.
+fn take_screen_prefill(
+    services: &crate::Services,
+    operation_id: u64,
+) -> Option<ScreenPrefillHandle> {
+    let mut slot = services.screen_prefill.lock().ok()?;
+    slot.as_ref()
+        .is_some_and(|handle| handle.operation_id == operation_id)
+        .then(|| slot.take())
+        .flatten()
+}
+
+/// Cancels the press-time work of `operation_id` and releases its prefix
+/// state, for a start that failed.
+pub(crate) fn discard_screen_prefill(services: &crate::Services, operation_id: u64) {
+    drop(take_screen_prefill(services, operation_id));
+}
+
+/// Cancels the press-time work of a cancelled or ended take and releases
+/// its prefix state. A live take keeps its handle.
+pub(crate) fn discard_cancelled_screen_prefill(services: &crate::Services) {
+    let stale = services.screen_prefill.lock().ok().and_then(|mut slot| {
+        slot.as_ref()
+            .is_some_and(|handle| services.lifecycle.is_cancelled(handle.operation_id))
+            .then(|| slot.take())
+            .flatten()
+    });
+    drop(stale);
 }
 
 /// Stop-path stage timings. They are written after delivery (or after a
@@ -209,6 +461,54 @@ mod tests {
         assert_eq!(
             codes,
             vec![(false, Some("differs".to_owned()), 1), (true, None, 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_used_prefix_state_is_kept_and_an_unused_one_released() {
+        use super::{keep_used_prefix_state, PrefixStateClient, PrefixStateLease};
+        use crate::correction::CorrectionError;
+        use std::{sync::Arc, time::Duration};
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let client = Arc::new(PrefixStateClient::new());
+        let lease = |state_id: &str| {
+            Some(PrefixStateLease {
+                client: client.clone(),
+                base_url: base_url.clone(),
+                state_id: state_id.to_owned(),
+            })
+        };
+        // A request that ran with the state keeps it for the next utterance.
+        let mut used = lease("ps_used");
+        keep_used_prefix_state(&mut used, &Ok::<_, CorrectionError>(()));
+        drop(used);
+        // A cancelled request leaves the lease armed, so dropping it releases.
+        let mut cancelled = lease("ps_cancelled");
+        keep_used_prefix_state(&mut cancelled, &Err::<(), _>(CorrectionError::Cancelled));
+        drop(cancelled);
+
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(2).any(|window| window == b"\r\n") {
+            let count = socket.read(&mut buffer).await.unwrap();
+            assert!(count > 0);
+            request.extend_from_slice(&buffer[..count]);
+        }
+        assert!(String::from_utf8_lossy(&request)
+            .starts_with("DELETE /v1/prefix_states/ps_cancelled HTTP/1.1\r\n"));
+        drop(socket);
+        // The disarmed lease sent nothing.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err()
         );
     }
 }
