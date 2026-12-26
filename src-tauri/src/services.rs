@@ -82,6 +82,8 @@ pub(crate) struct Services {
     /// The press-time screen capture and prefill of the current take.
     /// Memory only: screen text and state IDs are never logged or stored.
     pub(crate) screen_prefill: Mutex<Option<crate::pipeline::ScreenPrefillHandle>>,
+    /// Best-effort idle warmup of the base local Dictate prefix state.
+    pub(crate) prefix_warmup: Mutex<Option<crate::pipeline::PrefixWarmupHandle>>,
 }
 
 impl Services {
@@ -127,6 +129,7 @@ impl Services {
             cancel_chord_registered: Mutex::new(false),
             prefix_state_client: Arc::new(crate::correction::PrefixStateClient::new()),
             screen_prefill: Mutex::new(None),
+            prefix_warmup: Mutex::new(None),
         }
     }
 
@@ -181,6 +184,7 @@ impl Services {
             .ok()
             .and_then(|mut slot| slot.take());
         drop(prefill);
+        crate::pipeline::cancel_prefix_warmup(self);
         let _ = self.transcriber.shutdown().await;
         crate::local_llm::stop().await;
     }

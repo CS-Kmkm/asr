@@ -3157,6 +3157,7 @@ pub(crate) async fn update_settings(
         services.model.replace(status.clone())?;
         let _ = app.emit("model-status", status);
     }
+    crate::pipeline::sync_local_prefix_warmup(&services, &previous, &settings);
     let snapshot = types::SettingsSnapshot { settings, revision };
     let _ = app.emit("settings-changed", &snapshot);
     Ok(snapshot)
@@ -3758,7 +3759,9 @@ pub(crate) async fn start_local_server(
     }
     let settings = storage.get_settings().map_err(command_error)?;
     let (_signal, cancel) = tokio::sync::watch::channel(false);
-    crate::local_llm::start(&settings, cancel).await
+    let status = crate::local_llm::start(&settings, cancel).await?;
+    crate::pipeline::warmup_local_prefix_state(&services, &settings);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -3766,6 +3769,7 @@ pub(crate) async fn stop_local_server(services: State<'_, Services>) -> Result<(
     if services.lifecycle.phase() != PipelinePhase::Idle {
         return Err("Finish the current operation before managing the local server.".into());
     }
+    crate::pipeline::cancel_prefix_warmup(&services);
     crate::local_llm::stop().await;
     Ok(())
 }

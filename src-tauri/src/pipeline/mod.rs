@@ -236,6 +236,137 @@ impl ScreenPrefillHandle {
     }
 }
 
+/// Best-effort idle warmup of the base local Dictate prefix state.
+/// Dropping it cancels an in-flight warmup connection immediately.
+pub(crate) struct PrefixWarmupHandle {
+    cancel: watch::Sender<bool>,
+    _task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl Drop for PrefixWarmupHandle {
+    fn drop(&mut self) {
+        self.cancel.send_replace(true);
+    }
+}
+
+/// Cancels any in-flight idle prefix-state warmup so an active take's prefill
+/// or chat request never competes with it on a single-sequence local server.
+pub(crate) fn cancel_prefix_warmup(services: &crate::Services) {
+    let stale = services
+        .prefix_warmup
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    drop(stale);
+}
+
+fn local_correction_active(settings: &Settings) -> bool {
+    settings.correction_provider == "local" && settings.text_correction_enabled
+}
+
+/// Whether saving `next` over `previous` changed the local Dictate base
+/// prefix-state inputs enough to warrant an idle warmup prefill.
+pub(crate) fn local_prefix_warmup_needed(previous: &Settings, next: &Settings) -> bool {
+    if !local_correction_active(next) {
+        return false;
+    }
+    if !local_correction_active(previous)
+        || previous.local_correction_base_url.trim() != next.local_correction_base_url.trim()
+        || previous.local_correction_model.trim() != next.local_correction_model.trim()
+    {
+        return true;
+    }
+    crate::correction::prefill_system_prompt(previous, PipelineMode::Dictate, None, None)
+        != crate::correction::prefill_system_prompt(next, PipelineMode::Dictate, None, None)
+}
+
+/// Updates the idle warmup state after settings change: cancels any in-flight
+/// warmup if local correction is inactive, or starts a fresh warmup when the
+/// base local Dictate prompt or endpoint changed.
+pub(crate) fn sync_local_prefix_warmup(
+    services: &crate::Services,
+    previous: &Settings,
+    next: &Settings,
+) {
+    if !local_correction_active(next) {
+        cancel_prefix_warmup(services);
+    } else if local_prefix_warmup_needed(previous, next) {
+        warmup_local_prefix_state(services, next);
+    }
+}
+
+/// Best-effort background prefill of the base local Dictate system prompt
+/// (no window title, no style profile) so the first utterance can reuse its
+/// prefix tokens instead of paying a cold prefill. Does nothing while a take
+/// is active or when the server does not support `/v1/prefix_states`.
+pub(crate) fn warmup_local_prefix_state(services: &crate::Services, settings: &Settings) {
+    cancel_prefix_warmup(services);
+    if !local_correction_active(settings)
+        || services.lifecycle.phase() != crate::state::PipelinePhase::Idle
+    {
+        return;
+    }
+    let base_url = settings.local_correction_base_url.trim().to_owned();
+    let model = settings.local_correction_model.trim().to_owned();
+    if base_url.is_empty()
+        || model.is_empty()
+        || services.prefix_state_client.is_unsupported(&base_url)
+    {
+        return;
+    }
+    let Some(prompt) =
+        crate::correction::prefill_system_prompt(settings, PipelineMode::Dictate, None, None)
+    else {
+        return;
+    };
+    let stale = if let Ok(mut slot) = services.prefix_warmup.lock() {
+        // Re-check Idle while holding the warmup lock so a press that has
+        // already transitioned the lifecycle and called cancel_prefix_warmup
+        // cannot be raced by a newly stored warmup handle.
+        if services.lifecycle.phase() != crate::state::PipelinePhase::Idle {
+            slot.take()
+        } else {
+            let handle = spawn_prefix_warmup(
+                services.prefix_state_client.clone(),
+                base_url,
+                model,
+                prompt,
+            );
+            slot.replace(handle)
+        }
+    } else {
+        None
+    };
+    drop(stale);
+}
+
+fn spawn_prefix_warmup(
+    client: Arc<PrefixStateClient>,
+    base_url: String,
+    model: String,
+    prompt: String,
+) -> PrefixWarmupHandle {
+    let (cancel, cancel_rx) = watch::channel(false);
+    let task = tauri::async_runtime::spawn(async move {
+        // Keep a ready state on the server until its TTL so the next press
+        // can reuse its prefix tokens. Any error is silently ignored.
+        let _ = client
+            .prefill_outcome(
+                &base_url,
+                &model,
+                &prompt,
+                false,
+                PREFIX_STATE_TTL_MS,
+                cancel_rx,
+            )
+            .await;
+    });
+    PrefixWarmupHandle {
+        cancel,
+        _task: task,
+    }
+}
+
 /// Starts the screen capture (Dictate only) and the prefix-state prefill of
 /// a take at its press, replacing (and so cancelling) any stale handle. Never
 /// blocks the press. Screen terms reach only the correction prompt, never
@@ -248,6 +379,7 @@ pub(crate) fn start_screen_prefill(
     target: Option<&TargetWindow>,
     app_context: Option<&crate::types::AppContext>,
 ) {
+    cancel_prefix_warmup(services);
     let style_guidance = match mode {
         PipelineMode::Dictate => speculative::style_guidance(settings, app_context),
         PipelineMode::Edit => crate::personalization::resolve_profile_for(
@@ -683,5 +815,86 @@ mod tests {
                 && row.success
                 && row.code.as_deref() == Some("hit")
         }));
+    }
+
+    #[test]
+    fn local_prefix_warmup_needed_tracks_local_prompt_and_endpoint_changes() {
+        use super::local_prefix_warmup_needed;
+        use crate::types::Settings;
+
+        let cloud = Settings {
+            correction_provider: "openai".into(),
+            text_correction_enabled: true,
+            ..Settings::default()
+        };
+        let local = Settings {
+            correction_provider: "local".into(),
+            text_correction_enabled: true,
+            ..Settings::default()
+        };
+        assert!(!local_prefix_warmup_needed(&cloud, &cloud));
+        assert!(local_prefix_warmup_needed(&cloud, &local));
+        assert!(!local_prefix_warmup_needed(&local, &local));
+
+        let mut changed_model = local.clone();
+        changed_model.local_correction_model = "edama-petit".into();
+        assert!(local_prefix_warmup_needed(&local, &changed_model));
+
+        let mut changed_rule = local.clone();
+        changed_rule.correction_remove_fillers = !local.correction_remove_fillers;
+        assert!(local_prefix_warmup_needed(&local, &changed_rule));
+
+        let mut unrelated = local.clone();
+        unrelated.interaction_sounds = !local.interaction_sounds;
+        assert!(!local_prefix_warmup_needed(&local, &unrelated));
+
+        let mut disabled = local.clone();
+        disabled.text_correction_enabled = false;
+        assert!(!local_prefix_warmup_needed(&local, &disabled));
+    }
+
+    #[tokio::test]
+    async fn dropping_prefix_warmup_handle_cancels_in_flight_prefill() {
+        use super::{spawn_prefix_warmup, PrefixStateClient};
+        use std::{sync::Arc, time::Duration};
+        use tokio::{io::AsyncReadExt, net::TcpListener, sync::oneshot};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (received_tx, received_rx) = oneshot::channel();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            assert!(String::from_utf8_lossy(&head)
+                .starts_with("POST /v1/prefix_states HTTP/1.1\r\n"));
+            let _ = received_tx.send(());
+            while socket.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+            let _ = closed_tx.send(());
+        });
+
+        let handle = spawn_prefix_warmup(
+            Arc::new(PrefixStateClient::new()),
+            base_url,
+            "edama-petit".into(),
+            "base rules".into(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), received_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(handle);
+        tokio::time::timeout(Duration::from_secs(5), closed_rx)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
