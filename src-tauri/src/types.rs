@@ -216,6 +216,11 @@ pub struct Settings {
     pub local_correction_model: String,
     #[serde(default = "default_local_correction_max_tokens")]
     pub local_correction_max_tokens: usize,
+    /// Lets a cloud correction provider receive screen text (the window
+    /// title and technical terms near the caret). A local model on a loopback
+    /// endpoint does not need it. Off by default.
+    #[serde(default)]
+    pub cloud_screen_context_consent: bool,
     #[serde(default = "default_correction_instruction")]
     pub correction_instruction: String,
     #[serde(default = "default_correction_mode")]
@@ -575,6 +580,7 @@ impl Default for Settings {
             local_correction_base_url: default_local_correction_base_url(),
             local_correction_model: default_local_correction_model(),
             local_correction_max_tokens: default_local_correction_max_tokens(),
+            cloud_screen_context_consent: false,
             correction_instruction: default_correction_instruction(),
             correction_mode: default_correction_mode(),
             correction_remove_fillers: true,
@@ -912,6 +918,12 @@ mod tests {
         );
         assert_eq!(settings.local_correction_model, "qwen3:8b");
         assert_eq!(settings.local_correction_max_tokens, 4096);
+        assert!(!settings.cloud_screen_context_consent);
+        assert!(!Settings::default().cloud_screen_context_consent);
+        assert_eq!(
+            serde_json::to_value(Settings::default()).unwrap()["cloudScreenContextConsent"],
+            false
+        );
         assert!(settings.correction_instruction.is_empty());
         assert_eq!(settings.correction_mode, "conservative");
         assert!(settings.correction_remove_fillers);

@@ -20,6 +20,62 @@ mod keys;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod target;
 
+#[cfg(target_os = "windows")]
+pub(crate) use accessibility::screen_context::{screen_context_allowed_for_provider, ScreenContext};
+#[cfg(not(target_os = "windows"))]
+pub(crate) use screen_context_fallback::{screen_context_allowed_for_provider, ScreenContext};
+
+/// Screen text is read only through UI Automation on Windows. Elsewhere the
+/// context is always empty and never sent to a provider.
+#[cfg(not(target_os = "windows"))]
+mod screen_context_fallback {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(crate) struct ScreenContext {
+        pub window_title: String,
+        pub caret_before: String,
+        pub caret_after: String,
+        pub identifiers: Vec<String>,
+    }
+
+    impl ScreenContext {
+        pub(crate) fn format_untrusted_lexicon(
+            &self,
+            _selected_identifiers: &[String],
+        ) -> Option<String> {
+            None
+        }
+    }
+
+    pub(crate) fn screen_context_allowed_for_provider(
+        _provider: &str,
+        _base_url: &str,
+        _cloud_screen_context_consent: bool,
+    ) -> bool {
+        false
+    }
+}
+
+/// Correction vocabulary around the focused field of `target`, read within
+/// `budget`. A secure target or this app's own window gives an empty context.
+/// Blocks the caller for at most `budget`, so call it off the audio path.
+pub(crate) fn capture_screen_context(
+    target: &TargetWindow,
+    budget: std::time::Duration,
+) -> ScreenContext {
+    if target.is_secure || target.is_this_app() {
+        return ScreenContext::default();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ScreenContext::from_raw(&accessibility::capture_screen_context(target, budget))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = budget;
+        ScreenContext::default()
+    }
+}
+
 pub(crate) const INJECTION_MARKER: usize = 0x4C56_494A;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
