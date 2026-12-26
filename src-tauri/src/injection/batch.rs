@@ -5208,4 +5208,219 @@ pub(super) mod tests {
             1
         );
     }
+
+    #[test]
+    #[ignore = "timing benchmark: measures real sleep wall-clock for adaptive vs fixed 20ms verification backoff and guard call counts"]
+    fn benchmark_paste_span_backoff_and_guard_counts() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        struct TimedBackoffBackend {
+            inner: MockBackend,
+            adaptive: bool,
+            apply_delay: Duration,
+            paste_at: Cell<Option<Instant>>,
+            polls: Cell<usize>,
+        }
+
+        impl TimedBackoffBackend {
+            fn new(adaptive: bool, apply_delay: Duration) -> Self {
+                let mut inner = MockBackend::new();
+                // Keep paste pending until `apply_delay` has elapsed.
+                inner.settle_after = usize::MAX;
+                Self {
+                    inner,
+                    adaptive,
+                    apply_delay,
+                    paste_at: Cell::new(None),
+                    polls: Cell::new(0),
+                }
+            }
+
+            fn maybe_apply(&self) {
+                if let Some(at) = self.paste_at.get() {
+                    if at.elapsed() >= self.apply_delay {
+                        self.inner.apply_pending();
+                    }
+                }
+            }
+        }
+
+        impl Backend for TimedBackoffBackend {
+            type Clipboard = String;
+            fn capture_target(&self) -> Result<TargetWindow, InjectionError> {
+                self.inner.capture_target()
+            }
+            fn validate_target(&self, target: &TargetWindow) -> Result<(), InjectionError> {
+                self.inner.validate_target(target)
+            }
+            fn ime_composition_active(
+                &self,
+                target: &TargetWindow,
+            ) -> Result<Option<bool>, InjectionError> {
+                self.inner.ime_composition_active(target)
+            }
+            fn target_text(&self, target: &TargetWindow) -> Result<TargetText, InjectionError> {
+                self.maybe_apply();
+                self.inner.target_text(target)
+            }
+            fn target_text_probe(
+                &self,
+                target: &TargetWindow,
+            ) -> Result<Option<TextProbe>, InjectionError> {
+                self.maybe_apply();
+                self.inner.target_text_probe(target)
+            }
+            fn selection_is_empty(&self, target: &TargetWindow) -> Result<bool, InjectionError> {
+                self.inner.selection_is_empty(target)
+            }
+            fn focus_identity(&self, target: &TargetWindow) -> Result<Vec<i32>, InjectionError> {
+                self.inner.focus_identity(target)
+            }
+            fn select_recent(
+                &self,
+                target: &TargetWindow,
+                expected: &TargetText,
+                text: &str,
+            ) -> Result<bool, InjectionError> {
+                self.inner.select_recent(target, expected, text)
+            }
+            fn clipboard_write(
+                &self,
+                text: &str,
+                exclusion: ClipboardExclusion,
+                preserve: bool,
+            ) -> Result<ClipboardWrite<Self::Clipboard>, WriteError<Self::Clipboard>> {
+                self.inner.clipboard_write(text, exclusion, preserve)
+            }
+            fn clipboard_sequence(&self) -> u32 {
+                self.inner.clipboard_sequence()
+            }
+            fn clipboard_restore(
+                &self,
+                snapshot: Self::Clipboard,
+                expected: ClipboardStamp,
+            ) -> Result<bool, InjectionError> {
+                self.inner.clipboard_restore(snapshot, expected)
+            }
+            fn paste(&self, target: &TargetWindow, sequence: u32) -> Result<bool, InjectionError> {
+                let queued = self.inner.paste(target, sequence)?;
+                if queued {
+                    self.paste_at.set(Some(Instant::now()));
+                }
+                Ok(queued)
+            }
+            fn delete_selection(&self, target: &TargetWindow) -> Result<bool, InjectionError> {
+                self.inner.delete_selection(target)
+            }
+            fn collapse_selection(
+                &self,
+                target: &TargetWindow,
+                expected: &TargetText,
+            ) -> Result<bool, InjectionError> {
+                self.inner.collapse_selection(target, expected)
+            }
+            fn wait_for_target(&self, attempt: usize) {
+                self.polls.set(self.polls.get() + 1);
+                let delay = if self.adaptive {
+                    poll_backoff(attempt)
+                } else {
+                    Duration::from_millis(20)
+                };
+                std::thread::sleep(delay);
+            }
+            fn clipboard_not_restored(&self) {
+                self.inner.clipboard_not_restored();
+            }
+        }
+
+        fn percentile(values: &[f64], fraction: f64) -> f64 {
+            let mut sorted = values.to_vec();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            let rank = ((fraction * sorted.len() as f64).ceil() as usize).max(1);
+            sorted[rank - 1]
+        }
+
+        let iterations = 10usize;
+        println!(
+            "=== Non-foreground adaptive backoff vs fixed 20ms benchmark (N={iterations}) ==="
+        );
+        println!("apply_ms | fixed20_p50 | fixed20_p95 | adaptive_p50 | adaptive_p95 | delta_p50 | avg_polls_fixed | avg_polls_adaptive");
+        for apply_ms in [0u64, 1, 3, 6, 12, 25] {
+            let mut fixed_samples = Vec::with_capacity(iterations);
+            let mut adaptive_samples = Vec::with_capacity(iterations);
+            let mut fixed_polls = 0usize;
+            let mut adaptive_polls = 0usize;
+            for _ in 0..iterations {
+                for (adaptive, samples, polls_acc) in [
+                    (false, &mut fixed_samples, &mut fixed_polls),
+                    (true, &mut adaptive_samples, &mut adaptive_polls),
+                ] {
+                    let backend =
+                        TimedBackoffBackend::new(adaptive, Duration::from_millis(apply_ms));
+                    let monitor = monitor();
+                    let (_tx, cancel) = watch::channel(false);
+                    let started = Instant::now();
+                    let result = insert_final(
+                        &backend,
+                        InjectionOptions::default(),
+                        "benchmark text",
+                        &target(),
+                        &monitor,
+                        monitor.checkpoint().unwrap(),
+                        &cancel,
+                        FinalGuard::Untouched,
+                    );
+                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    assert_eq!(result, Ok(InsertResult::ClipboardPaste));
+                    samples.push(elapsed_ms);
+                    *polls_acc += backend.polls.get();
+                }
+            }
+            let f50 = percentile(&fixed_samples, 0.50);
+            let f95 = percentile(&fixed_samples, 0.95);
+            let a50 = percentile(&adaptive_samples, 0.50);
+            let a95 = percentile(&adaptive_samples, 0.95);
+            println!(
+                "{apply_ms:>8} | {f50:>11.2} | {f95:>11.2} | {a50:>12.2} | {a95:>12.2} | {:>+9.2} | {:>15.2} | {:>18.2}",
+                a50 - f50,
+                fixed_polls as f64 / iterations as f64,
+                adaptive_polls as f64 / iterations as f64,
+            );
+        }
+
+        println!("\n=== Guard & operation call counts per insert_final ===");
+        for (label, guard) in [
+            (
+                "ClipboardPaste (FinalGuard::Untouched)",
+                FinalGuard::Untouched,
+            ),
+            (
+                "ClipboardPaste (FinalGuard::AfterInput)",
+                FinalGuard::AfterInput,
+            ),
+        ] {
+            let backend = MockBackend::new();
+            let monitor = monitor();
+            let (_tx, cancel) = watch::channel(false);
+            let result = insert_final(
+                &backend,
+                InjectionOptions::default(),
+                "benchmark text",
+                &target(),
+                &monitor,
+                monitor.checkpoint().unwrap(),
+                &cancel,
+                guard,
+            );
+            assert_eq!(result, Ok(InsertResult::ClipboardPaste));
+            println!(
+                "{label}: ime_reads={}, selection_reads={}, text_reads={}, calls={:?}",
+                backend.ime_reads.get(),
+                backend.selection_reads.get(),
+                backend.text_reads.get(),
+                *backend.calls.borrow(),
+            );
+        }
+    }
 }
