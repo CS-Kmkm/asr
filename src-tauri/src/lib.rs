@@ -1794,6 +1794,7 @@ fn setup_app(
     if !launched_by_autostart(std::env::args_os()) {
         show_main_window(app.handle());
     }
+    pipeline::warmup_local_prefix_state(&app.state::<Services>(), &settings);
     let app_handle = app.handle().clone();
     let initialization =
         tauri::async_runtime::spawn(initialize_model_runtime(app_handle, settings));

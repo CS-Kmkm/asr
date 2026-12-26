@@ -2,6 +2,7 @@ use super::{
     normalize_text, InjectionError, TargetText, TargetWindow, TextProbe, TEXT_PROBE_UNITS,
 };
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{
@@ -16,6 +17,8 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
     TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextEditPatternId, UIA_TextPatternId,
 };
+
+pub(crate) mod screen_context;
 
 const MAX_TEXT_UNITS: i32 = 1_048_576;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -668,6 +671,210 @@ fn select_recent_inner(
     }
 }
 
+/// Screen text around the focused field, read only as correction vocabulary.
+/// It is held in memory for one recording and never logged or stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RawScreenContext {
+    pub window_title: String,
+    pub caret_before: String,
+    pub caret_after: String,
+    pub visible_texts: Vec<String>,
+}
+
+const SCREEN_CARET_UNITS: i32 = screen_context::CARET_CONTEXT_CHARS as i32;
+const SCREEN_WALK_ANCESTORS: usize = 2;
+const SCREEN_WALK_DEPTH: usize = 3;
+const SCREEN_WALK_NODES: usize = 48;
+const SCREEN_NAME_CHARS: usize = 256;
+
+/// Best effort within `budget`. A secure target, a focused password field, a
+/// focus that cannot be verified as non-password, a changed target or an
+/// exhausted budget all give an empty context. Blocks the caller for at most
+/// `budget`, so call it off the audio path.
+#[cfg(target_os = "windows")]
+pub(crate) fn capture_screen_context(target: &TargetWindow, budget: Duration) -> RawScreenContext {
+    if target.is_secure {
+        return RawScreenContext::default();
+    }
+    let owned = target.clone();
+    let Ok(mut context) = with_deadline(Instant::now() + budget, || {
+        dispatch(move |automation, deadline| screen_context_inner(&owned, automation, deadline))
+    }) else {
+        return RawScreenContext::default();
+    };
+    context.window_title = window_title(target.window_handle);
+    context
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn capture_screen_context(
+    _target: &TargetWindow,
+    _budget: Duration,
+) -> RawScreenContext {
+    RawScreenContext::default()
+}
+
+fn screen_context_inner(
+    target: &TargetWindow,
+    automation: &IUIAutomation2,
+    deadline: Instant,
+) -> Result<RawScreenContext, InjectionError> {
+    let element = focused_in_process(automation, target.process_id)?;
+    // The focus may have moved since the target was captured. An unreadable
+    // flag counts as a password field.
+    if unsafe { element.CurrentIsPassword() }
+        .map_err(|_| unavailable())?
+        .as_bool()
+    {
+        return Err(InjectionError::SecureTarget);
+    }
+    let (caret_before, caret_after) = caret_text(&element, deadline).unwrap_or_default();
+    Ok(RawScreenContext {
+        window_title: String::new(),
+        caret_before,
+        caret_after,
+        visible_texts: visible_texts(automation, &element, target.process_id, deadline),
+    })
+}
+
+fn caret_text(element: &IUIAutomationElement, deadline: Instant) -> Option<(String, String)> {
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+            .ok()?;
+    let selections = unsafe { pattern.GetSelection() }.ok()?;
+    if unsafe { selections.Length() }.ok()? < 1 || Instant::now() >= deadline {
+        return None;
+    }
+    let selection = unsafe { selections.GetElement(0) }.ok()?;
+    let before = unsafe { selection.Clone() }.ok()?;
+    let after = unsafe { selection.Clone() }.ok()?;
+    // The selected text itself is left out.
+    unsafe {
+        before
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                &selection,
+                TextPatternRangeEndpoint_Start,
+            )
+            .ok()?;
+        before
+            .MoveEndpointByUnit(
+                TextPatternRangeEndpoint_Start,
+                TextUnit_Character,
+                -SCREEN_CARET_UNITS,
+            )
+            .ok()?;
+        after
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                &selection,
+                TextPatternRangeEndpoint_End,
+            )
+            .ok()?;
+        after
+            .MoveEndpointByUnit(
+                TextPatternRangeEndpoint_End,
+                TextUnit_Character,
+                SCREEN_CARET_UNITS,
+            )
+            .ok()?;
+    }
+    // Providers count units differently; ScreenContext trims to characters.
+    let read = |range: &IUIAutomationTextRange| {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        unsafe { range.GetText(SCREEN_CARET_UNITS * 2) }
+            .ok()
+            .map(|text| text.to_string())
+    };
+    Some((read(&before)?, read(&after)?))
+}
+
+/// Names of on-screen elements near the focused field: a breadth-first walk
+/// from a near ancestor, capped in nodes and depth and stopped at the deadline.
+fn visible_texts(
+    automation: &IUIAutomation2,
+    focused: &IUIAutomationElement,
+    process_id: u32,
+    deadline: Instant,
+) -> Vec<String> {
+    let Ok(walker) = (unsafe { automation.ControlViewWalker() }) else {
+        return Vec::new();
+    };
+    // Never climb out of the target process into other applications.
+    let mut root = focused.clone();
+    for _ in 0..SCREEN_WALK_ANCESTORS {
+        if Instant::now() >= deadline {
+            return Vec::new();
+        }
+        match unsafe { walker.GetParentElement(&root) } {
+            Ok(parent)
+                if unsafe { parent.CurrentProcessId() }
+                    .is_ok_and(|id| id == process_id as i32) =>
+            {
+                root = parent
+            }
+            _ => break,
+        }
+    }
+    let mut texts = Vec::new();
+    let mut queue = VecDeque::from([(root, 0)]);
+    let mut visited = 0;
+    while let Some((element, depth)) = queue.pop_front() {
+        if visited >= SCREEN_WALK_NODES || Instant::now() >= deadline {
+            break;
+        }
+        visited += 1;
+        if let Some(name) = visible_name(&element, process_id) {
+            texts.push(name);
+        }
+        if depth >= SCREEN_WALK_DEPTH {
+            continue;
+        }
+        let mut child = unsafe { walker.GetFirstChildElement(&element) }.ok();
+        while let Some(current) = child {
+            if visited + queue.len() >= SCREEN_WALK_NODES || Instant::now() >= deadline {
+                break;
+            }
+            child = unsafe { walker.GetNextSiblingElement(&current) }.ok();
+            queue.push_back((current, depth + 1));
+        }
+    }
+    texts
+}
+
+/// Skips other processes, off-screen elements and anything that is or may be
+/// a password field.
+fn visible_name(element: &IUIAutomationElement, process_id: u32) -> Option<String> {
+    if unsafe { element.CurrentProcessId() }.ok()? != process_id as i32
+        || unsafe { element.CurrentIsPassword() }.map_or(true, |value| value.as_bool())
+        || unsafe { element.CurrentIsOffscreen() }.map_or(true, |value| value.as_bool())
+    {
+        return None;
+    }
+    let name: String = unsafe { element.CurrentName() }
+        .ok()?
+        .to_string()
+        .chars()
+        .take(SCREEN_NAME_CHARS)
+        .collect();
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// GetWindowTextW reads another process's caption without sending it a
+/// message, so a hung target cannot block this call.
+fn window_title(window_handle: isize) -> String {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    if window_handle == 0 {
+        return String::new();
+    }
+    let mut buffer = [0u16; 512];
+    let length = unsafe { GetWindowTextW(HWND(window_handle as *mut _), &mut buffer) };
+    String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0).min(buffer.len())])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,6 +1019,46 @@ mod tests {
         assert!(response.is_err());
         assert!(entered.load(Ordering::SeqCst));
         assert!(!selected.load(Ordering::SeqCst));
+    }
+
+    fn screen_target(process_id: u32, is_secure: bool) -> TargetWindow {
+        TargetWindow {
+            window_handle: 0,
+            control_handle: 0,
+            process_id,
+            thread_id: 0,
+            is_secure,
+        }
+    }
+
+    #[test]
+    fn secure_target_screen_context_is_empty_without_a_query() {
+        // An expired outer budget would fail any query; a secure target must
+        // return before reaching it, with nothing captured.
+        let started = Instant::now();
+        let context = with_deadline(Instant::now(), || {
+            capture_screen_context(
+                &screen_target(std::process::id(), true),
+                Duration::from_secs(5),
+            )
+        });
+        assert_eq!(context, RawScreenContext::default());
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn screen_context_of_an_unfocused_process_or_spent_budget_is_empty() {
+        let _serial = WORKER_TEST.lock().unwrap();
+        let started = Instant::now();
+        let context = capture_screen_context(
+            &screen_target(u32::MAX, false),
+            Duration::from_millis(300),
+        );
+        assert_eq!(context, RawScreenContext::default());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let context =
+            capture_screen_context(&screen_target(std::process::id(), false), Duration::ZERO);
+        assert_eq!(context, RawScreenContext::default());
     }
 
     #[test]
