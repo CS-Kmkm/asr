@@ -49,6 +49,14 @@ export async function deleteAsrModelCache(modelId: string): Promise<ManagedModel
   return invoke("delete_asr_model_cache", { modelId });
 }
 
+export async function enrollSpeechCppVoice(
+  referenceWavs: string[],
+  outputGguf: string,
+): Promise<string> {
+  if (!inTauri) throw new Error("Speaker enrollment requires the desktop app.");
+  return invoke("enroll_speech_cpp_voice", { referenceWavs, outputGguf });
+}
+
 export async function getProviderCredentials(): Promise<CredentialStatus[]> {
   if (!inTauri) return (["openai", "gemini", "speech"] as const).map((provider) => ({ provider, alias: (provider === "openai" ? browserSettings.settings.openaiApiKeyEnvVar : provider === "gemini" ? browserSettings.settings.geminiApiKeyEnvVar : browserSettings.settings.apiKeyEnvVar).trim().toUpperCase(), source: "missing", storeAvailable: false }));
   return invoke("get_provider_credentials");
@@ -119,6 +127,10 @@ export const defaultSettings: Settings = {
   modelQuantization: "4bit",
   asrBackend: "faster-whisper",
   asrDevice: null,
+  speechCppCustomVocabBoost: true,
+  speechCppTranscriptMode: "verbatim",
+  speechCppChunkSizeMs: null,
+  speechCppFocusVoicePath: null,
   apiBaseUrl: "https://api.openai.com/v1",
   apiKeyEnvVar: "OPENAI_API_KEY",
   textCorrectionEnabled: false,

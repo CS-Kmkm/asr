@@ -430,7 +430,6 @@ impl Speech {
 
 /// Builds the `speech.exe voice` command to enroll a Haas-ja-v1.5 Focus Mode
 /// voiceprint (`.gguf`) from one or more reference recordings (`.wav`, 0.5–60 s).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn voice_enroll_command(
     settings: &crate::types::Settings,
     reference_wavs: &[PathBuf],

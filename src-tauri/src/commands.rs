@@ -4497,6 +4497,318 @@ pub(crate) async fn run_gpu_diagnostics(
     Ok(diagnostics)
 }
 
+const VOICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_VOICE_ENROLL_WAVS: usize = 16;
+
+fn absolutize_enroll_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .map_err(|_| "Unable to resolve current working directory.".to_string())
+    }
+}
+
+fn validate_voice_enroll_inputs(
+    reference_wavs: &[String],
+    output_gguf: &str,
+) -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), String> {
+    if reference_wavs.is_empty() {
+        return Err("At least one reference .wav file is required.".into());
+    }
+    if reference_wavs.len() > MAX_VOICE_ENROLL_WAVS {
+        return Err(format!(
+            "At most {MAX_VOICE_ENROLL_WAVS} reference .wav files are supported."
+        ));
+    }
+    let mut validated_wavs = Vec::with_capacity(reference_wavs.len());
+    for raw in reference_wavs {
+        if raw.chars().any(char::is_control) {
+            return Err(
+                "Reference audio path must be a non-empty .wav file path of at most 1024 characters without control characters."
+                    .into(),
+            );
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 1024 {
+            return Err(
+                "Reference audio path must be a non-empty .wav file path of at most 1024 characters without control characters."
+                    .into(),
+            );
+        }
+        let path = std::path::Path::new(trimmed);
+        let is_wav = path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+        if !is_wav {
+            return Err("Reference audio files must have a .wav extension.".into());
+        }
+        let resolved = absolutize_enroll_path(path)?;
+        if !std::fs::metadata(&resolved)
+            .ok()
+            .is_some_and(|meta| meta.is_file())
+        {
+            return Err(format!("Reference .wav file not found: {trimmed}"));
+        }
+        if resolved.to_str().is_none() {
+            return Err("Reference audio path must be valid UTF-8.".into());
+        }
+        validated_wavs.push(resolved);
+    }
+
+    if output_gguf.chars().any(char::is_control) {
+        return Err(
+            "Output voiceprint path must be a non-empty .gguf file path of at most 1024 characters without control characters."
+                .into(),
+        );
+    }
+    let trimmed_out = output_gguf.trim();
+    if trimmed_out.is_empty() || trimmed_out.len() > 1024 {
+        return Err(
+            "Output voiceprint path must be a non-empty .gguf file path of at most 1024 characters without control characters."
+                .into(),
+        );
+    }
+    let out_path = std::path::Path::new(trimmed_out);
+    let is_gguf = out_path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"));
+    if !is_gguf {
+        return Err("Output voiceprint path must end with .gguf.".into());
+    }
+    let resolved_out = absolutize_enroll_path(out_path)?;
+    if resolved_out.is_dir() {
+        return Err("Output voiceprint path cannot be an existing directory.".into());
+    }
+    if let Some(parent) = resolved_out.parent() {
+        if !parent.as_os_str().is_empty() && !parent.is_dir() {
+            return Err("Output directory for the voiceprint file does not exist.".into());
+        }
+    }
+    if resolved_out.to_str().is_none() {
+        return Err("Output voiceprint path must be valid UTF-8.".into());
+    }
+    Ok((validated_wavs, resolved_out))
+}
+
+async fn run_voice_enroll_command(
+    worker_cmd: &asr::WorkerCommand,
+    output_gguf: &std::path::Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut command = tokio::process::Command::new(&worker_cmd.program);
+    command
+        .args(&worker_cmd.args)
+        .env("SPEECH_NO_UPDATE_CHECK", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in &worker_cmd.env {
+        command.env(key, value);
+    }
+    if let Some(dir) = &worker_cmd.current_dir {
+        command.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW.0);
+    }
+
+    let child = command
+        .spawn()
+        .map_err(|error| format!("Failed to start speech.cpp voice enrollment: {error}"))?;
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| "Voice enrollment timed out.".to_string())?
+        .map_err(|error| format!("Voice enrollment process failed: {error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let raw_detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        let sanitized: String = raw_detail
+            .chars()
+            .filter(|ch| !ch.is_control() || *ch == ' ')
+            .take(300)
+            .collect();
+        return if sanitized.is_empty() {
+            Err("Voice enrollment failed.".into())
+        } else {
+            Err(format!("Voice enrollment failed: {sanitized}"))
+        };
+    }
+
+    if !std::fs::metadata(output_gguf)
+        .ok()
+        .is_some_and(|meta| meta.is_file())
+    {
+        return Err("Voice enrollment completed without creating the output .gguf file.".into());
+    }
+
+    output_gguf
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Output voiceprint path must be valid UTF-8.".to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn enroll_speech_cpp_voice(
+    reference_wavs: Vec<String>,
+    output_gguf: String,
+    storage: State<'_, Storage>,
+) -> Result<String, String> {
+    if !types::SPEECH_CPP_SUPPORTED {
+        return Err("Speaker enrollment is only supported on Windows x64.".into());
+    }
+    let (wavs, out_path) = validate_voice_enroll_inputs(&reference_wavs, &output_gguf)?;
+    let settings = storage.get_settings().map_err(command_error)?;
+    let worker_cmd = asr::native::voice_enroll_command(&settings, &wavs, &out_path)
+        .ok_or_else(|| "Unable to build speech.cpp voice enrollment command.".to_string())?;
+    if !worker_cmd.program.is_file() {
+        return Err(
+            "speech.cpp runtime is not installed. Load Haas-ja-v1.5 before enrolling a voiceprint."
+                .into(),
+        );
+    }
+    let model_weights = worker_cmd
+        .args
+        .get(1)
+        .map(std::path::Path::new)
+        .filter(|path| path.is_file());
+    if model_weights.is_none() {
+        return Err(
+            "Haas-ja-v1.5 model is not downloaded. Load Haas-ja-v1.5 before enrolling a voiceprint."
+                .into(),
+        );
+    }
+    run_voice_enroll_command(&worker_cmd, &out_path, VOICE_ENROLL_TIMEOUT).await
+}
+
+#[cfg(test)]
+mod voice_enroll_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_or_too_many_reference_wavs() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("voice.gguf");
+        let out_str = out.to_string_lossy().into_owned();
+        assert!(validate_voice_enroll_inputs(&[], &out_str).is_err());
+
+        let wav = dir.path().join("ref.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        let wav_str = wav.to_string_lossy().into_owned();
+        let too_many = vec![wav_str; MAX_VOICE_ENROLL_WAVS + 1];
+        assert!(validate_voice_enroll_inputs(&too_many, &out_str).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_extensions_control_chars_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        let txt = dir.path().join("ref.txt");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        std::fs::write(&txt, b"text").unwrap();
+        let out = dir.path().join("voice.gguf");
+        let wav_str = wav.to_string_lossy().into_owned();
+        let out_str = out.to_string_lossy().into_owned();
+
+        // Non-existent .wav
+        let missing = dir.path().join("missing.wav").to_string_lossy().into_owned();
+        assert!(validate_voice_enroll_inputs(&[missing], &out_str).is_err());
+
+        // Non-.wav extension
+        assert!(validate_voice_enroll_inputs(
+            &[txt.to_string_lossy().into_owned()],
+            &out_str
+        )
+        .is_err());
+
+        // Control chars in input or output
+        assert!(
+            validate_voice_enroll_inputs(&[format!("{wav_str}\n")], &out_str).is_err()
+        );
+        assert!(
+            validate_voice_enroll_inputs(std::slice::from_ref(&wav_str), &format!("{out_str}\0"))
+                .is_err()
+        );
+
+        // Non-.gguf output extension
+        let bad_out = dir.path().join("voice.wav").to_string_lossy().into_owned();
+        assert!(validate_voice_enroll_inputs(std::slice::from_ref(&wav_str), &bad_out).is_err());
+
+        // Missing output parent directory
+        let missing_parent = dir
+            .path()
+            .join("no-such-dir")
+            .join("voice.gguf")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            validate_voice_enroll_inputs(std::slice::from_ref(&wav_str), &missing_parent).is_err()
+        );
+
+        // Directory as output path
+        let dir_as_out = dir.path().join("folder.gguf");
+        std::fs::create_dir(&dir_as_out).unwrap();
+        assert!(validate_voice_enroll_inputs(
+            std::slice::from_ref(&wav_str),
+            &dir_as_out.to_string_lossy()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn accepts_valid_wav_inputs_and_gguf_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav1 = dir.path().join("ref1.WAV");
+        let wav2 = dir.path().join("ref2.wav");
+        std::fs::write(&wav1, b"RIFF").unwrap();
+        std::fs::write(&wav2, b"RIFF").unwrap();
+        let out = dir.path().join("focus.gguf");
+
+        let (wavs, out_path) = validate_voice_enroll_inputs(
+            &[
+                format!(" {} ", wav1.to_string_lossy()),
+                wav2.to_string_lossy().into_owned(),
+            ],
+            &format!(" {} ", out.to_string_lossy()),
+        )
+        .expect("valid paths should pass");
+        assert_eq!(wavs, vec![wav1, wav2]);
+        assert_eq!(out_path, out);
+    }
+
+    #[tokio::test]
+    async fn run_voice_enroll_reports_spawn_failure_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("voice.gguf");
+        let cmd = asr::WorkerCommand {
+            program: dir.path().join("nonexistent-speech.exe"),
+            args: vec!["voice".into()],
+            env: vec![("SPEECH_NO_UPDATE_CHECK".into(), "1".into())],
+            current_dir: Some(dir.path().to_path_buf()),
+            quantization: None,
+            provision: None,
+            source_required: false,
+            native: None,
+        };
+        let err = run_voice_enroll_command(&cmd, &out, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("Failed to start speech.cpp voice enrollment:"));
+    }
+}
+
 #[cfg(test)]
 mod ask_outcome_tests;
 #[cfg(test)]

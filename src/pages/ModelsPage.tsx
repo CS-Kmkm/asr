@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CollapsibleSection, HelpHint, ModelProgressBar, SettingRow, SettingsGroup, Toggle } from "../components/ui";
+import { CommitField, type FieldValidation } from "../components/CommitField";
 import { ApiKeySettings } from "../components/ApiKeySettings";
+import { enrollSpeechCppVoice } from "../api";
 import { speechApiConsentKey } from "../privacy";
 import type {
   AsrBackend,
@@ -8,6 +10,7 @@ import type {
   GpuDiagnostics,
   ModelQuantization,
   Settings,
+  SpeechCppTranscriptMode,
   ModelStatus,
   ModelProgress,
 } from "../types";
@@ -33,6 +36,19 @@ type ModelConfiguration = Pick<
   | "apiKeyEnvVar"
 >;
 const ADDITIONAL_MODEL_VALUE = "__additional_model__";
+const HAAS_CHUNK_SIZE_PRESETS = [80, 100, 120, 140, 160] as const;
+const validateFocusVoicePath: FieldValidation = (value) => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (
+    new TextEncoder().encode(trimmed).length > 1024 ||
+    /[\x00-\x1f\x7f-\x9f]/.test(value) ||
+    !/\.(wav|gguf)$/i.test(trimmed)
+  ) {
+    return "Enter a .wav or .gguf file path without control characters (up to 1024 bytes), or leave blank.";
+  }
+  return null;
+};
 /** The model a pinned backend uses: the configured one when it is pinned, else its first catalog model. */
 function pinnedModelId(backend: AsrBackend, modelId: string) {
   const models = availableModels(backend);
@@ -169,6 +185,11 @@ export function ModelsPage({
   const [draftBackend, setDraftBackend] = useState<AsrBackend>(settings.asrBackend);
   const [draftModelId, setDraftModelId] = useState("");
   const [savingCustomModel, setSavingCustomModel] = useState(false);
+  const [enrollWavsText, setEnrollWavsText] = useState("");
+  const [enrollOutputPath, setEnrollOutputPath] = useState("");
+  const [enrollingVoice, setEnrollingVoice] = useState(false);
+  const [enrollError, setEnrollError] = useState("");
+  const [enrollStatus, setEnrollStatus] = useState("");
 
   useEffect(() => {
     setBackend(settings.asrBackend);
@@ -272,6 +293,37 @@ export function ModelsPage({
   const japaneseOnlyBlocked = !japaneseLocaleSupported && pinnedEntry?.languageScope === "japanese_only";
   const speechCppBlocked = backend === "speech-cpp" && gpu?.speechCppSupported !== true;
   const summaryWarning = speechCppBlocked || japaneseOnlyBlocked;
+  const isHaasModel = backend === "speech-cpp" && (pinnedId === "haas-ja-v1.5" || pinnedId === "haas-ja-v1.0");
+  const isHaasV15 = backend === "speech-cpp" && pinnedId === "haas-ja-v1.5";
+  const chunkSizeOptions = useMemo(() => {
+    const current = settings.speechCppChunkSizeMs;
+    if (current !== null && !(HAAS_CHUNK_SIZE_PRESETS as readonly number[]).includes(current)) {
+      return [...HAAS_CHUNK_SIZE_PRESETS, current].sort((a, b) => a - b);
+    }
+    return [...HAAS_CHUNK_SIZE_PRESETS];
+  }, [settings.speechCppChunkSizeMs]);
+  const parsedEnrollWavs = useMemo(
+    () => enrollWavsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+    [enrollWavsText],
+  );
+
+  async function enrollVoiceprint(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const outputPath = enrollOutputPath.trim();
+    if (enrollingVoice || parsedEnrollWavs.length === 0 || !outputPath) return;
+    setEnrollingVoice(true);
+    setEnrollError("");
+    setEnrollStatus("");
+    try {
+      const enrolledPath = await enrollSpeechCppVoice(parsedEnrollWavs, outputPath);
+      onSaveSettings?.({ speechCppFocusVoicePath: enrolledPath });
+      setEnrollStatus(t("Voiceprint enrolled and set for Focus Mode."));
+    } catch (error) {
+      setEnrollError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEnrollingVoice(false);
+    }
+  }
 
   const summaryGuidance = (() => {
     if (backend === "speech-cpp") {
@@ -489,6 +541,152 @@ export function ModelsPage({
             {progress && <ModelProgressBar progress={progress} />}
           </div>
         </SettingsGroup>
+
+        {isHaasModel && (
+          <SettingsGroup title={t("Haas recognition options")}>
+            <SettingRow
+              title={t("Custom vocabulary boost")}
+              detail={t("Uses user-registered dictionary entries only during recognition. Screen-derived terms are never sent.")}
+              control={
+                <Toggle
+                  label={t("Custom vocabulary boost")}
+                  checked={settings.speechCppCustomVocabBoost}
+                  onChange={(checked) => onSaveSettings?.({ speechCppCustomVocabBoost: checked })}
+                />
+              }
+            />
+            {isHaasV15 && (
+              <>
+                <SettingRow
+                  title={t("Transcript mode")}
+                  detail={t("Verbatim keeps fillers and false starts as spoken. Intended trims fillers and self-corrections.")}
+                  control={
+                    <select
+                      aria-label={t("Transcript mode")}
+                      value={settings.speechCppTranscriptMode}
+                      onChange={(event) =>
+                        onSaveSettings?.({
+                          speechCppTranscriptMode: event.target.value as SpeechCppTranscriptMode,
+                        })
+                      }
+                    >
+                      <option value="verbatim">{t("Verbatim (default)")}</option>
+                      <option value="intended">{t("Intended")}</option>
+                    </select>
+                  }
+                />
+                <SettingRow
+                  title={t("Streaming chunk size")}
+                  detail={t("Auto lets Haas choose the chunk size. Smaller values (80–160 ms) lower latency at the cost of accuracy.")}
+                  control={
+                    <select
+                      aria-label={t("Streaming chunk size")}
+                      value={
+                        settings.speechCppChunkSizeMs === null
+                          ? ""
+                          : String(settings.speechCppChunkSizeMs)
+                      }
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        onSaveSettings?.({ speechCppChunkSizeMs: raw ? Number(raw) : null });
+                      }}
+                    >
+                      <option value="">{t("Auto (default)")}</option>
+                      {chunkSizeOptions.map((ms) => (
+                        <option key={ms} value={String(ms)}>
+                          {ms} ms
+                        </option>
+                      ))}
+                    </select>
+                  }
+                />
+                <SettingRow
+                  title={t("Focus Mode voiceprint")}
+                  detail={t("Optional .gguf voiceprint or .wav reference recording to focus recognition on a specific speaker.")}
+                  control={
+                    <div className="button-row">
+                      <CommitField
+                        label={t("Focus Mode voiceprint")}
+                        value={settings.speechCppFocusVoicePath ?? ""}
+                        placeholder="C:\path\to\focus-voice.gguf"
+                        maxLength={1024}
+                        validate={validateFocusVoicePath}
+                        onCommit={(next) =>
+                          onSaveSettings?.({ speechCppFocusVoicePath: next.trim() || null })
+                        }
+                      />
+                      {settings.speechCppFocusVoicePath && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => onSaveSettings?.({ speechCppFocusVoicePath: null })}
+                        >
+                          {t("Clear")}
+                        </button>
+                      )}
+                    </div>
+                  }
+                />
+                <form onSubmit={(event) => void enrollVoiceprint(event)}>
+                  <SettingRow
+                    title={t("Enroll speaker voiceprint")}
+                    detail={t("Create a .gguf voiceprint from one or more reference .wav recordings (0.5–60 seconds each).")}
+                    control={
+                      <div className="form-grid">
+                        <label className="form-field wide">
+                          <span>{t("Reference WAV path(s)")}</span>
+                          <textarea
+                            aria-label={t("Reference WAV path(s)")}
+                            rows={2}
+                            value={enrollWavsText}
+                            onChange={(event) => setEnrollWavsText(event.target.value)}
+                            placeholder="C:\path\to\reference.wav"
+                            disabled={enrollingVoice}
+                          />
+                          <span className="compact-note">{t("One .wav file path per line (0.5–60 s each).")}</span>
+                        </label>
+                        <label className="form-field wide">
+                          <span>{t("Output GGUF path")}</span>
+                          <input
+                            aria-label={t("Output GGUF path")}
+                            value={enrollOutputPath}
+                            onChange={(event) => setEnrollOutputPath(event.target.value)}
+                            placeholder="C:\path\to\focus-voice.gguf"
+                            maxLength={1024}
+                            disabled={enrollingVoice}
+                          />
+                        </label>
+                        <div className="button-row">
+                          <button
+                            type="submit"
+                            className="secondary"
+                            disabled={
+                              enrollingVoice ||
+                              parsedEnrollWavs.length === 0 ||
+                              !enrollOutputPath.trim()
+                            }
+                          >
+                            {enrollingVoice ? t("Enrolling...") : t("Enroll voiceprint")}
+                          </button>
+                        </div>
+                        {enrollStatus && (
+                          <p className="compact-note" role="status">
+                            {enrollStatus}
+                          </p>
+                        )}
+                        {enrollError && (
+                          <p className="settings-error" role="alert">
+                            {enrollError}
+                          </p>
+                        )}
+                      </div>
+                    }
+                  />
+                </form>
+              </>
+            )}
+          </SettingsGroup>
+        )}
 
         <CollapsibleSection title={t("Model details and hardware")}>
           {backend !== "openai-compatible" && !pinned && (

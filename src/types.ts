@@ -78,6 +78,14 @@ export interface Settings {
   modelQuantization: ModelQuantization;
   asrBackend: AsrBackend;
   asrDevice: "auto" | "cpu" | "cuda" | null;
+  /** Enables custom vocabulary keyword boosting from user-registered dictionary entries on Haas models (speech.cpp). */
+  speechCppCustomVocabBoost: boolean;
+  /** speech.cpp Haas-ja-v1.5 transcript mode: "verbatim" (default) or "intended". */
+  speechCppTranscriptMode: SpeechCppTranscriptMode;
+  /** Optional speech.cpp Haas-ja-v1.5 streaming chunk size in ms (80..=160). */
+  speechCppChunkSizeMs: number | null;
+  /** Optional Focus Mode voiceprint (.gguf) or reference recording (.wav) path for speech.cpp Haas-ja-v1.5. */
+  speechCppFocusVoicePath: string | null;
   apiBaseUrl: string;
   apiKeyEnvVar: string;
   textCorrectionEnabled: boolean;
@@ -165,6 +173,7 @@ export type HistoryTextAction = { kind: "correct"; profile: string | null } | { 
 export type HistoryFilter = "all" | "dictate" | "translate" | "edit" | "ask";
 
 export type AsrBackend = "vibevoice" | "faster-whisper" | "openai-compatible" | "speech-cpp" | "sherpa-onnx" | "transformers-asr";
+export type SpeechCppTranscriptMode = "verbatim" | "intended";
 export type ModelQuantization = "4bit" | "8bit" | "bf16";
 export type NoiseSuppression = "off" | "low" | "medium" | "high";
 export type CorrectionProvider = "openai" | "gemini" | "local";

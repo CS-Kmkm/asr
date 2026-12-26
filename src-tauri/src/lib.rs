@@ -2008,6 +2008,7 @@ pub fn run() {
             commands::copy_failed_insertion,
             commands::get_ask_answer,
             commands::dismiss_ask_answer,
+            commands::enroll_speech_cpp_voice,
             commands::update_settings
         ])
         .on_window_event(|window, event| {
