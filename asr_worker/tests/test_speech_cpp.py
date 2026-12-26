@@ -232,7 +232,7 @@ class SpeechCppTests(IsolatedWorkerTestCase):
         backend.client.close()
         self.assertEqual(text, '日本語')
         self.assertNotIn(b'name="prompt"', captured[0])
-        self.assertIn(b'name="keywords"', captured[0])
+        self.assertIn(b'name="keywords[]"', captured[0])
         self.assertIn(b'name="keywords_guard"\r\n\r\ntrue\r\n', captured[0])
         self.assertIn(b'\r\n\r\nja\r\n', captured[0])
         backend.process.poll.return_value = 1
@@ -247,7 +247,54 @@ class SpeechCppTests(IsolatedWorkerTestCase):
             path.write_bytes(b'RIFF')
             backend.transcribe(path, 'Haas=ハース', 'ja-JP')
             self.assertNotIn(b'name="prompt"', captured[0])
-            self.assertNotIn(b'name="keywords"', captured[0])
+            self.assertNotIn(b'name="keywords[]"', captured[0])
+
+    def test_custom_vocab_boost_opt_out_and_httpx_error_mapping(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'audio.wav'
+            path.write_bytes(b'RIFF')
+            with patch.dict(os.environ, {'ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST': '0'}):
+                backend, captured = self._running('haas-ja-v1.5')
+                backend.transcribe(path, 'Haas=ハース\nLocalVoice=ローカルボイス', 'ja-JP')
+                self.assertNotIn(b'name="keywords[]"', captured[0])
+                self.assertNotIn(b'name="prompt"', captured[0])
+
+            backend, _ = self._running('haas-ja-v1.5')
+            backend.client.close()
+            def fail(_request):
+                raise httpx.ConnectError('connection refused')
+            backend.client = httpx.Client(base_url='http://127.0.0.1/v1/', transport=httpx.MockTransport(fail))
+            with self.assertRaises(BackendError) as caught:
+                backend.transcribe(path, 'Haas=ハース', 'ja-JP')
+            self.assertEqual(caught.exception.code, 'api_request_failed')
+
+    def test_v15_serve_flags_honor_env_vars_and_sanitize_focus_voice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            voice = Path(folder) / 'speaker.gguf'
+            voice.write_bytes(b'voiceprint')
+            with patch.dict(os.environ, {
+                'ASR_SPEECH_CPP_TRANSCRIPT_MODE': 'intended',
+                'ASR_SPEECH_CPP_CHUNK_SIZE_MS': '160',
+                'ASR_SPEECH_CPP_FOCUS_VOICE': str(voice),
+            }):
+                backend, _, _, popen, _ = self._start()
+                args = popen.call_args.args[0]
+                self.assertIn('--transcript-mode', args)
+                self.assertEqual(args[args.index('--transcript-mode') + 1], 'intended')
+                self.assertIn('--chunk-size-ms', args)
+                self.assertEqual(args[args.index('--chunk-size-ms') + 1], '160')
+                self.assertIn('--add-voice', args)
+                self.assertEqual(args[args.index('--add-voice') + 1], f'focus={voice.resolve()}')
+                self.assertIn('--voice', args)
+                self.assertEqual(args[args.index('--voice') + 1], 'focus')
+                backend.unload()
+
+            # Control characters in voice path are rejected safely.
+            with patch.dict(os.environ, {'ASR_SPEECH_CPP_FOCUS_VOICE': f'{voice}\n--evil'}):
+                backend, _, _, popen, _ = self._start()
+                args = popen.call_args.args[0]
+                self.assertNotIn('--add-voice', args)
+                backend.unload()
 
     def _running(self, model_id):
         with patch.dict(os.environ, {'ASR_MODEL_ID': model_id}):

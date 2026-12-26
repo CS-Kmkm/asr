@@ -118,7 +118,15 @@ pub(crate) struct Speech {
     offline_only: bool,
 }
 
-fn resolve_focus_voice_path(raw: &str) -> Option<String> {
+fn absolutize_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        Some(std::env::current_dir().ok()?.join(path))
+    }
+}
+
+pub(crate) fn resolve_focus_voice_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return None;
@@ -131,10 +139,12 @@ fn resolve_focus_voice_path(raw: &str) -> Option<String> {
     if !valid_ext {
         return None;
     }
-    fs::metadata(path)
+    let resolved = absolutize_path(path)?;
+    let resolved_str = resolved.to_str()?;
+    fs::metadata(&resolved)
         .ok()
         .is_some_and(|meta| meta.is_file())
-        .then(|| trimmed.to_owned())
+        .then(|| resolved_str.to_owned())
 }
 
 /// The device the native worker starts on, and whether a failed Vulkan start
@@ -441,9 +451,11 @@ pub(crate) fn voice_enroll_command(
         .join(source.file.as_deref()?);
     let mut args = vec!["voice".into(), weights.to_str()?.into()];
     for wav in reference_wavs {
-        args.push(wav.to_str()?.into());
+        let abs_wav = absolutize_path(wav)?;
+        args.push(abs_wav.to_str()?.into());
     }
-    args.push(output_gguf.to_str()?.into());
+    let abs_out = absolutize_path(output_gguf)?;
+    args.push(abs_out.to_str()?.into());
     args.push("--device".into());
     args.push("cpu".into());
     Some(WorkerCommand {

@@ -405,8 +405,10 @@ class SpeechCppBackend(OpenAICompatibleBackend):
                     serve_args.extend(["--chunk-size-ms", chunk_ms])
             if self.supports_focus_mode:
                 voice_path = os.environ.get("ASR_SPEECH_CPP_FOCUS_VOICE", "").strip()
-                if voice_path and Path(voice_path).suffix.lower() in {".wav", ".gguf"} and Path(voice_path).is_file():
-                    serve_args.extend(["--add-voice", f"focus={voice_path}", "--voice", "focus"])
+                if voice_path and not any(ord(c) < 32 for c in voice_path):
+                    resolved_voice = Path(os.path.abspath(voice_path))
+                    if resolved_voice.suffix.lower() in {".wav", ".gguf"} and resolved_voice.is_file():
+                        serve_args.extend(["--add-voice", f"focus={resolved_voice}", "--voice", "focus"])
             self.process = subprocess.Popen(
                 serve_args,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -472,10 +474,14 @@ class SpeechCppBackend(OpenAICompatibleBackend):
         if self.accepts_keywords and self.custom_vocab_boost and prompt:
             if self.client is None:
                 raise BackendError("model_not_loaded", "Load the API backend before transcription")
-            data: dict[str, str] = {
+            keyword_lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+            if not keyword_lines:
+                return super().transcribe(audio_path, None, language, decoding)
+            import httpx
+            data: dict[str, Any] = {
                 "model": self.model_id,
                 "response_format": "json",
-                "keywords": prompt,
+                "keywords[]": keyword_lines,
                 "keywords_guard": "true",
             }
             if language:
@@ -500,7 +506,7 @@ class SpeechCppBackend(OpenAICompatibleBackend):
                 return text, [{"start": 0.0, "end": 0.0, "speaker": None, "text": text}]
             except BackendError:
                 raise
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, httpx.HTTPError) as exc:
                 raise BackendError("api_request_failed", "speech.cpp transcription request failed") from exc
         return super().transcribe(audio_path, prompt if self.accepts_prompt else None, language, decoding)
 

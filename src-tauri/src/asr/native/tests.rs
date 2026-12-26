@@ -400,6 +400,32 @@ fn v20_protocol_capabilities_are_gated_per_model_and_setting() {
     assert_eq!(enroll.args[2], ref_wav.to_string_lossy());
     assert_eq!(enroll.args[3], out_gguf.to_string_lossy());
     assert_eq!(enroll.args[4..], ["--device", "cpu"]);
+
+    // Relative paths for voice_enroll_command and resolve_focus_voice_path are
+    // resolved against current_dir (since speech.exe runs with current_dir = runtime).
+    let cwd = std::env::current_dir().unwrap();
+    let rel_wav = PathBuf::from("rel_ref.wav");
+    let rel_out = PathBuf::from("rel_out.gguf");
+    let rel_enroll =
+        voice_enroll_command(&settings, std::slice::from_ref(&rel_wav), &rel_out).unwrap();
+    assert_eq!(rel_enroll.args[2], cwd.join(&rel_wav).to_string_lossy());
+    assert_eq!(rel_enroll.args[3], cwd.join(&rel_out).to_string_lossy());
+    assert!(!rel_enroll.args[2].starts_with(r"\\?\"));
+
+    let temp_in_cwd = tempfile::Builder::new()
+        .prefix(".test-focus-voice-")
+        .suffix(".gguf")
+        .tempfile_in(&cwd)
+        .unwrap();
+    let rel_name = temp_in_cwd
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let resolved = resolve_focus_voice_path(&rel_name).unwrap();
+    assert_eq!(resolved, cwd.join(&rel_name).to_string_lossy());
+    assert!(!resolved.starts_with(r"\\?\"));
 }
 
 #[tokio::test]
