@@ -1,13 +1,16 @@
 //! Provider HTTP execution. Endpoint/key overrides exist only in test builds.
 use super::{
-    api_error, api_key, await_reqwest_or_cancel, collect_response, gemini_request,
-    local_chat_completions_url, local_client, local_request, openai_request, CorrectionError,
-    OutputBudget, GEMINI_INTERACTIONS_URL, OPENAI_RESPONSES_URL, REQUEST_TIMEOUT,
+    api_error, api_key, await_reqwest_or_cancel, collect_response_with_usage, gemini_request,
+    local_chat_completions_url, local_client, local_request_with_prefix_state,
+    local_rewrite_deadline, openai_request, CorrectionError, LocalExtras, OutputBudget,
+    GEMINI_INTERACTIONS_URL, OPENAI_RESPONSES_URL, REQUEST_TIMEOUT,
 };
 use crate::{state::PipelineMode, types::Settings};
 use reqwest::{redirect::Policy, Client};
 use std::{sync::OnceLock, time::Duration};
 use tokio::sync::watch;
+
+pub(crate) mod prefix_state;
 
 pub(super) struct TextRequest<'a> {
     pub input: &'a str,
@@ -129,9 +132,29 @@ fn cloud_client_with(idle_timeout: Duration, no_proxy: bool) -> Result<Client, r
     builder.build()
 }
 
+#[cfg(test)]
 pub(super) async fn request_text_with_access(
     settings: &Settings,
     task: TextRequest<'_>,
+    cancel: watch::Receiver<bool>,
+    on_update: impl FnMut(&str),
+    access: ProviderAccess,
+) -> Result<String, CorrectionError> {
+    request_text_with_extras(
+        settings,
+        task,
+        LocalExtras::default(),
+        cancel,
+        on_update,
+        access,
+    )
+    .await
+}
+
+pub(super) async fn request_text_with_extras(
+    settings: &Settings,
+    task: TextRequest<'_>,
+    extras: LocalExtras<'_>,
     mut cancel: watch::Receiver<bool>,
     mut on_update: impl FnMut(&str),
     access: ProviderAccess,
@@ -192,12 +215,67 @@ pub(super) async fn request_text_with_access(
                 .post(local_chat_completions_url(
                     &settings.local_correction_base_url,
                 )?)
-                .json(&local_request(settings, input, instruction, budget)),
+                .json(&local_request_with_prefix_state(
+                    settings,
+                    input,
+                    instruction,
+                    budget,
+                    extras.prefix_state_id,
+                )),
             None,
         ),
         provider => return Err(CorrectionError::UnsupportedProvider(provider.into())),
     };
     let template = request.build()?;
+    let cloud = provider != "local";
+    // A local rewrite has a short total deadline from connect to the last
+    // token. A hanging server, a slow model or a reasoning stream that never
+    // closes then fails promptly, and the caller falls back to the transcript.
+    let local_deadline = (!cloud && matches!(budget, OutputBudget::Transcript | OutputBudget::Edit))
+        .then(|| local_rewrite_deadline(input));
+    let mut usage = None;
+    let attempts = attempt_request(
+        &client,
+        &template,
+        provider,
+        budget,
+        input,
+        trim_output,
+        sent_key.as_deref(),
+        &mut cancel,
+        &mut on_update,
+        &mut usage,
+    );
+    let result = match local_deadline {
+        Some(limit) => tokio::time::timeout(limit, attempts)
+            .await
+            .unwrap_or_else(|_| {
+                Err(CorrectionError::InvalidResponse(format!(
+                    "the local model did not finish within {} ms",
+                    limit.as_millis()
+                )))
+            }),
+        None => attempts.await,
+    };
+    if let Some(sink) = extras.prefix_usage {
+        *sink = usage;
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn attempt_request(
+    client: &Client,
+    template: &reqwest::Request,
+    provider: &str,
+    budget: OutputBudget,
+    input: &str,
+    trim_output: bool,
+    sent_key: Option<&str>,
+    cancel: &mut watch::Receiver<bool>,
+    on_update: &mut impl FnMut(&str),
+    usage: &mut Option<prefix_state::PrefixStateUsage>,
+) -> Result<String, CorrectionError> {
     let cloud = provider != "local";
     // The read timeout measures silence. A separate generous total budget
     // scales with output size and covers both attempts together.
@@ -211,10 +289,10 @@ pub(super) async fn request_text_with_access(
             *request.timeout_mut() =
                 Some(deadline.saturating_duration_since(tokio::time::Instant::now()));
         }
-        let response = match await_reqwest_or_cancel(client.execute(request), &mut cancel).await {
+        let response = match await_reqwest_or_cancel(client.execute(request), cancel).await {
             Ok(response) => response,
             Err(CorrectionError::Request(error)) if cloud && attempt == 0 && retryable(&error) => {
-                retry_wait(None, &mut cancel).await?;
+                retry_wait(None, cancel).await?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -229,27 +307,33 @@ pub(super) async fn request_text_with_access(
                         .and_then(|value| value.to_str().ok()),
                 ) {
                     drop(response);
-                    retry_wait(Some(delay), &mut cancel).await?;
+                    retry_wait(Some(delay), cancel).await?;
                     continue;
                 }
             }
-            let mut body = await_reqwest_or_cancel(response.text(), &mut cancel).await?;
-            if let Some(key) = sent_key.as_ref().filter(|key| !key.is_empty()) {
+            let mut body = await_reqwest_or_cancel(response.text(), cancel).await?;
+            if let Some(key) = sent_key.filter(|key| !key.is_empty()) {
                 body = body.replace(key, "[redacted]");
             }
             return Err(api_error(status, &body));
         }
         let mut emitted = false;
-        let result = collect_response(response, provider, &mut cancel, &mut |delta| {
-            emitted |= !delta.is_empty();
-            on_update(delta);
-        })
+        let result = collect_response_with_usage(
+            response,
+            provider,
+            cancel,
+            &mut |delta| {
+                emitted |= !delta.is_empty();
+                on_update(delta);
+            },
+            usage,
+        )
         .await;
         let result = match result {
             Err(CorrectionError::Request(error))
                 if cloud && attempt == 0 && !emitted && retryable(&error) =>
             {
-                retry_wait(None, &mut cancel).await?;
+                retry_wait(None, cancel).await?;
                 continue;
             }
             result => result?,

@@ -162,10 +162,23 @@ pub(crate) struct CorrectionContext {
     pub terms: Vec<CorrectionTerm>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_correction_context(
     settings: &Settings,
     dictionary_hints: &[CorrectionTerm],
     style_guidance: Option<&str>,
+) -> CorrectionContext {
+    build_correction_context_with_screen_context(settings, dictionary_hints, style_guidance, None)
+}
+
+/// The correction rules and dictionary, followed by an already delimited and
+/// sanitized screen-context block. The block comes last so the rules and the
+/// dictionary keep the same prompt prefix with or without screen text.
+pub(crate) fn build_correction_context_with_screen_context(
+    settings: &Settings,
+    dictionary_hints: &[CorrectionTerm],
+    style_guidance: Option<&str>,
+    screen_context_block: Option<&str>,
 ) -> CorrectionContext {
     let style_guidance = style_guidance
         .map(str::trim)
@@ -246,6 +259,13 @@ pub(crate) fn build_correction_context(
                 .collect::<Vec<_>>()
                 .join("; "),
         );
+        instruction.push('\n');
+    }
+    if let Some(block) = screen_context_block
+        .map(str::trim)
+        .filter(|block| !block.is_empty())
+    {
+        instruction.push_str(block);
         instruction.push('\n');
     }
     CorrectionContext {
@@ -353,6 +373,36 @@ mod tests {
         let instruction = build_correction_instruction(&settings, &hints, None);
         assert_eq!(instruction, expected_disabled);
         assert!(!instruction.to_lowercase().contains("trusted style"));
+    }
+
+    #[test]
+    fn screen_context_block_follows_the_unchanged_rules_and_dictionary() {
+        let terms = [CorrectionTerm::from_fixture("OpenAI<=Open AI")];
+        let base = build_correction_context(&Settings::default(), &terms, None);
+        let block = "<untrusted_screen_context>\nterms: useEffect\n</untrusted_screen_context>";
+        let with_screen = build_correction_context_with_screen_context(
+            &Settings::default(),
+            &terms,
+            None,
+            Some(block),
+        );
+        assert_eq!(with_screen.terms, base.terms);
+        assert_eq!(
+            with_screen.instruction,
+            format!("{}{block}\n", base.instruction)
+        );
+        for empty in [None, Some(""), Some(" \n ")] {
+            assert_eq!(
+                build_correction_context_with_screen_context(
+                    &Settings::default(),
+                    &terms,
+                    None,
+                    empty
+                )
+                .instruction,
+                base.instruction
+            );
+        }
     }
 
     #[test]
