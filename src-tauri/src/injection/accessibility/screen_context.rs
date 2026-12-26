@@ -37,6 +37,19 @@ impl ScreenContext {
         }
     }
 
+    /// Re-validates, deduplicates and caps screen identifiers before they reach
+    /// any prompt payload, so callers cannot smuggle arbitrary text in.
+    pub(crate) fn validated_identifiers(selected_identifiers: &[String]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        selected_identifiers
+            .iter()
+            .map(String::as_str)
+            .filter(|term| is_identifier(term) && seen.insert(*term))
+            .take(MAX_IDENTIFIERS)
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The window title and the chosen terms as one delimited data block, or
     /// `None` when nothing usable remains. Terms are re-validated here, so a
     /// caller cannot pass arbitrary text into the block.
@@ -45,13 +58,7 @@ impl ScreenContext {
         selected_identifiers: &[String],
     ) -> Option<String> {
         let title = sanitize_text(&self.window_title, WINDOW_TITLE_CHARS);
-        let mut seen = HashSet::new();
-        let terms: Vec<&str> = selected_identifiers
-            .iter()
-            .map(String::as_str)
-            .filter(|term| is_identifier(term) && seen.insert(*term))
-            .take(MAX_IDENTIFIERS)
-            .collect();
+        let terms = Self::validated_identifiers(selected_identifiers);
         if title.is_empty() && terms.is_empty() {
             return None;
         }

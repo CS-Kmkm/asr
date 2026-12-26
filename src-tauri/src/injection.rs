@@ -38,6 +38,10 @@ mod screen_context_fallback {
     }
 
     impl ScreenContext {
+        pub(crate) fn validated_identifiers(_selected_identifiers: &[String]) -> Vec<String> {
+            Vec::new()
+        }
+
         pub(crate) fn format_untrusted_lexicon(
             &self,
             _selected_identifiers: &[String],
