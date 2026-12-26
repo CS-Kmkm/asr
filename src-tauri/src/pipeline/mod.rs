@@ -2,7 +2,13 @@
 pub(crate) mod model_load;
 use crate::correction::{CorrectionError, PrefillOutcome, PrefixStateClient};
 use crate::{injection::TargetWindow, state::PipelineMode, types::Settings};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::sync::watch;
 
 #[derive(Debug)]
@@ -65,6 +71,71 @@ struct RecordedTake {
     screen_context: Option<crate::injection::ScreenContext>,
     /// The prefix state prefilled at the press, released when the take ends.
     prefix_state: Option<PrefixStateLease>,
+    /// Content-free diagnostic summary of the press-time prefill, if attempted.
+    prefix_prefill_diag: Option<PrefixPrefillDiag>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrefixPrefillOutcome {
+    Ready,
+    TooLong,
+    Unsupported,
+    Skipped,
+    Timeout,
+}
+
+impl PrefixPrefillOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::TooLong => "too_long",
+            Self::Unsupported => "unsupported",
+            Self::Skipped => "skipped",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Content-free diagnostic outcome of one press-time prefix-state prefill.
+/// Never carries state IDs, prompts, or screen text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PrefixPrefillDiag {
+    pub(crate) outcome: PrefixPrefillOutcome,
+    pub(crate) prefill_ms: Option<u64>,
+}
+
+pub(crate) fn record_prefix_prefill(
+    metrics: crate::storage::MetricRecorder<'_>,
+    provider: &str,
+    diag: Option<PrefixPrefillDiag>,
+) {
+    let Some(diag) = diag else {
+        return;
+    };
+    let success = diag.outcome == PrefixPrefillOutcome::Ready;
+    let _ = metrics.add_metric(
+        "prefix_state_prefill",
+        Some(provider),
+        diag.prefill_ms.and_then(|ms| i64::try_from(ms).ok()),
+        success,
+        (!success).then_some(diag.outcome.as_str()),
+    );
+}
+
+pub(crate) fn record_prefix_usage(
+    metrics: crate::storage::MetricRecorder<'_>,
+    provider: &str,
+    usage: Option<&crate::correction::PrefixStateUsage>,
+) {
+    if let Some(usage) = usage {
+        let _ = metrics.add_metric(
+            "prefix_state_usage",
+            Some(provider),
+            None,
+            true,
+            Some(usage.result.as_str()),
+        );
+    }
 }
 
 /// UI Automation budget of the press-time screen capture.
@@ -126,6 +197,7 @@ impl Drop for PrefixStateLease {
 pub(crate) struct ScreenPrefillResult {
     pub(crate) screen_context: Option<crate::injection::ScreenContext>,
     pub(crate) prefix_state: Option<PrefixStateLease>,
+    pub(crate) prefill_diag: Option<PrefixPrefillDiag>,
 }
 
 /// The press-time screen capture and prefix-state prefill of one take.
@@ -133,6 +205,9 @@ pub(crate) struct ScreenPrefillResult {
 /// ready is released when the task's result is dropped.
 pub(crate) struct ScreenPrefillHandle {
     operation_id: u64,
+    /// Set once the HTTP prefill request actually starts, so a timeout during
+    /// UIA screen capture is never misattributed to the prefix-state server.
+    prefill_started: Arc<AtomicBool>,
     cancel: watch::Sender<bool>,
     task: tauri::async_runtime::JoinHandle<ScreenPrefillResult>,
 }
@@ -149,6 +224,13 @@ impl ScreenPrefillHandle {
     async fn resolve(mut self, wait: Duration) -> ScreenPrefillResult {
         match tokio::time::timeout(wait, &mut self.task).await {
             Ok(Ok(result)) => result,
+            Err(_) if self.prefill_started.load(Ordering::Acquire) => ScreenPrefillResult {
+                prefill_diag: Some(PrefixPrefillDiag {
+                    outcome: PrefixPrefillOutcome::Timeout,
+                    prefill_ms: None,
+                }),
+                ..ScreenPrefillResult::default()
+            },
             _ => ScreenPrefillResult::default(),
         }
     }
@@ -188,6 +270,7 @@ pub(crate) fn start_screen_prefill(
                 )
         })
         .cloned();
+    let prefill_started = Arc::new(AtomicBool::new(false));
     let (cancel, cancel_rx) = watch::channel(false);
     let task = tauri::async_runtime::spawn(screen_prefill(
         services.prefix_state_client.clone(),
@@ -195,10 +278,12 @@ pub(crate) fn start_screen_prefill(
         mode,
         target,
         style_guidance,
+        Arc::clone(&prefill_started),
         cancel_rx,
     ));
     let handle = ScreenPrefillHandle {
         operation_id,
+        prefill_started,
         cancel,
         task,
     };
@@ -216,6 +301,7 @@ async fn screen_prefill(
     mode: PipelineMode,
     target: Option<TargetWindow>,
     style_guidance: Option<String>,
+    prefill_started_flag: Arc<AtomicBool>,
     cancel: watch::Receiver<bool>,
 ) -> ScreenPrefillResult {
     let screen_context = match target {
@@ -230,6 +316,7 @@ async fn screen_prefill(
     let mut result = ScreenPrefillResult {
         screen_context,
         prefix_state: None,
+        prefill_diag: None,
     };
     let base_url = settings.local_correction_base_url.trim();
     if settings.correction_provider != "local" || client.is_unsupported(base_url) {
@@ -244,8 +331,10 @@ async fn screen_prefill(
     } else {
         &attempts[1..]
     };
+    let prefill_started = std::time::Instant::now();
     for &block in attempts {
         if *cancel.borrow() {
+            result.prefill_diag = None;
             break;
         }
         let Some(prompt) = crate::correction::prefill_system_prompt(
@@ -256,6 +345,7 @@ async fn screen_prefill(
         ) else {
             break;
         };
+        prefill_started_flag.store(true, Ordering::Release);
         match client
             .prefill_outcome(
                 base_url,
@@ -268,6 +358,10 @@ async fn screen_prefill(
             .await
         {
             PrefillOutcome::Ready(state) => {
+                result.prefill_diag = Some(PrefixPrefillDiag {
+                    outcome: PrefixPrefillOutcome::Ready,
+                    prefill_ms: Some(prefill_started.elapsed().as_millis() as u64),
+                });
                 result.prefix_state = Some(PrefixStateLease {
                     client: client.clone(),
                     base_url: base_url.to_owned(),
@@ -275,8 +369,27 @@ async fn screen_prefill(
                 });
                 break;
             }
-            PrefillOutcome::TooLong => continue,
-            PrefillOutcome::Unsupported | PrefillOutcome::Skipped => break,
+            PrefillOutcome::TooLong => {
+                result.prefill_diag = Some(PrefixPrefillDiag {
+                    outcome: PrefixPrefillOutcome::TooLong,
+                    prefill_ms: Some(prefill_started.elapsed().as_millis() as u64),
+                });
+                continue;
+            }
+            PrefillOutcome::Unsupported => {
+                result.prefill_diag = Some(PrefixPrefillDiag {
+                    outcome: PrefixPrefillOutcome::Unsupported,
+                    prefill_ms: Some(prefill_started.elapsed().as_millis() as u64),
+                });
+                break;
+            }
+            PrefillOutcome::Skipped => {
+                result.prefill_diag = (!*cancel.borrow()).then(|| PrefixPrefillDiag {
+                    outcome: PrefixPrefillOutcome::Skipped,
+                    prefill_ms: Some(prefill_started.elapsed().as_millis() as u64),
+                });
+                break;
+            }
         }
     }
     result
@@ -510,5 +623,65 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn prefix_state_diagnostics_record_prefill_and_usage_without_content() {
+        use super::{
+            record_prefix_prefill, record_prefix_usage, PrefixPrefillDiag, PrefixPrefillOutcome,
+        };
+        use crate::correction::PrefixStateUsage;
+
+        let storage = Storage::in_memory().unwrap();
+        let metrics = storage.metrics_for(PipelineMode::Edit, Some("coding"));
+        record_prefix_prefill(
+            metrics,
+            "local",
+            Some(PrefixPrefillDiag {
+                outcome: PrefixPrefillOutcome::Ready,
+                prefill_ms: Some(42),
+            }),
+        );
+        record_prefix_prefill(
+            metrics,
+            "local",
+            Some(PrefixPrefillDiag {
+                outcome: PrefixPrefillOutcome::Timeout,
+                prefill_ms: None,
+            }),
+        );
+        record_prefix_usage(
+            metrics,
+            "local",
+            Some(&PrefixStateUsage {
+                result: "hit".into(),
+                cached_tokens: 612,
+                evaluated_tokens: 24,
+            }),
+        );
+
+        let report = storage.diagnostics().unwrap();
+        let prefill = report
+            .summaries
+            .iter()
+            .find(|row| row.event_type == "prefix_state_prefill")
+            .expect("prefill metrics");
+        assert_eq!((prefill.count, prefill.successes, prefill.timed_count), (2, 1, 1));
+        let usage = report
+            .summaries
+            .iter()
+            .find(|row| row.event_type == "prefix_state_usage")
+            .expect("usage metrics");
+        assert_eq!((usage.count, usage.successes), (1, 1));
+        assert!(report.outcomes.iter().any(|row| {
+            row.event_type == "prefix_state_prefill"
+                && !row.success
+                && row.code.as_deref() == Some("timeout")
+        }));
+        assert!(report.outcomes.iter().any(|row| {
+            row.event_type == "prefix_state_usage"
+                && row.success
+                && row.code.as_deref() == Some("hit")
+        }));
     }
 }

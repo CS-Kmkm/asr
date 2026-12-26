@@ -103,9 +103,15 @@ async fn finish_owned(
         smart_route,
         screen_context,
         mut prefix_state,
+        prefix_prefill_diag,
     } = take;
     let prefix_state_id = prefix_state.as_ref().map(super::PrefixStateLease::id);
     let metrics = storage.metrics_for(mode, app_context::history_category(app_context.as_ref()));
+    super::record_prefix_prefill(
+        metrics,
+        settings.correction_provider.as_str(),
+        prefix_prefill_diag,
+    );
     let duration_ms = artifact.duration.as_millis() as u64;
     let (cancel_message, cancel_error) = cancellation_copy(mode);
     let mut draft = draft
@@ -190,12 +196,14 @@ async fn finish_owned(
         );
         let translation_started = Instant::now();
         llm_provider = Some(settings.correction_provider.clone());
+        let mut prefix_usage = None;
         let result = correction::translate_voice_request_with_prefix_state(
             &settings,
             &transcript.text,
             target_language,
             automatic,
             prefix_state_id,
+            &mut prefix_usage,
             correction_cancel,
             |delta| {
                 note_first_output(&mut first_output_ms, translation_started, delta);
@@ -204,6 +212,11 @@ async fn finish_owned(
         )
         .await;
         super::keep_used_prefix_state(&mut prefix_state, &result);
+        super::record_prefix_usage(
+            metrics,
+            settings.correction_provider.as_str(),
+            prefix_usage.as_ref(),
+        );
         let translation_ms = translation_started.elapsed().as_millis() as i64;
         trace.span(TakeSpan::Ai, translation_ms);
         // A failed or cancelled request has no comparable first output.
@@ -330,15 +343,11 @@ async fn finish_owned(
             }
         };
         // Only the reuse result is recorded: never the state ID or screen text.
-        if let Some(usage) = &prefix_usage {
-            let _ = metrics.add_metric(
-                "prefix_state_usage",
-                Some(settings.correction_provider.as_str()),
-                None,
-                true,
-                Some(usage.result.as_str()),
-            );
-        }
+        super::record_prefix_usage(
+            metrics,
+            settings.correction_provider.as_str(),
+            prefix_usage.as_ref(),
+        );
         let correction_ms = correction_started.elapsed().as_millis() as i64;
         trace.span(TakeSpan::Ai, correction_ms);
         first_output_ms = first_output_ms.filter(|_| result.is_ok());

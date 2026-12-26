@@ -353,10 +353,15 @@ impl RecordingDriver for Desktop<'_> {
         let correction_cancel = cancel.clone();
         // Opt-in: start correcting the last live hypothesis now, after stop,
         // in parallel with final recognition. Dropping it cancels it.
-        let speculation = if !settings.speculative_correction
-            || services.lifecycle.is_dictation_test(operation_id)
-            || services.lifecycle.is_cancelled(operation_id)
-        {
+        // Local providers are single-sequence and rely on press-time
+        // prefix-state prefill + screen context; starting a speculative chat
+        // request without them would cancel an in-flight prefill and queue the
+        // real correction behind a throwaway decode.
+        let speculation = if !should_start_speculation(
+            &settings,
+            services.lifecycle.is_dictation_test(operation_id),
+            services.lifecycle.is_cancelled(operation_id),
+        ) {
             None
         } else {
             Speculation::begin(
@@ -593,6 +598,7 @@ impl RecordingDriver for Desktop<'_> {
             smart_route,
             screen_context: screen_prefill.screen_context,
             prefix_state: screen_prefill.prefix_state,
+            prefix_prefill_diag: screen_prefill.prefill_diag,
         };
         Ok((
             take,
@@ -864,6 +870,21 @@ pub(crate) async fn run(
     result
 }
 
+/// Whether a stopped take may launch speculative correction on the last live
+/// hypothesis. Disabled for the local provider so it cannot preempt the
+/// press-time prefix-state prefill or serialize the real correction behind a
+/// throwaway local decode.
+fn should_start_speculation(
+    settings: &Settings,
+    is_dictation_test: bool,
+    is_cancelled: bool,
+) -> bool {
+    settings.speculative_correction
+        && settings.correction_provider != "local"
+        && !is_dictation_test
+        && !is_cancelled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,5 +923,23 @@ mod tests {
             error,
             command_error(AudioError::StreamFailure("disconnected".into()))
         );
+    }
+
+    #[test]
+    fn speculative_correction_is_disabled_for_local_provider() {
+        let mut settings = Settings {
+            speculative_correction: true,
+            correction_provider: "local".into(),
+            ..Settings::default()
+        };
+        assert!(!should_start_speculation(&settings, false, false));
+
+        settings.correction_provider = "openai".into();
+        assert!(should_start_speculation(&settings, false, false));
+        assert!(!should_start_speculation(&settings, true, false));
+        assert!(!should_start_speculation(&settings, false, true));
+
+        settings.speculative_correction = false;
+        assert!(!should_start_speculation(&settings, false, false));
     }
 }
