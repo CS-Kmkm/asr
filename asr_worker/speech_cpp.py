@@ -64,6 +64,7 @@ MODELS = {
         "sha256": "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b",
         "license": "Apache-2.0", "size": 683840800,
         "weight_type": "Q8_0", "japanese_only": True, "prompt": False,
+        "keywords": True, "focus_mode": True, "transcript_mode": True, "chunk_size_ms": True,
     },
     "haas-ja-v1.0": {
         "repo": "sakasegawa/Haas-ja-v1.0-GGUF",
@@ -72,6 +73,7 @@ MODELS = {
         "sha256": "cd5f60b2f1c411404b83fca4a65e3ce30a26d9e951b6a346529e65f22758afeb",
         "license": "Apache-2.0", "size": 656381472,
         "weight_type": "Q8_0", "japanese_only": True, "prompt": False,
+        "keywords": True, "focus_mode": False, "transcript_mode": False, "chunk_size_ms": False,
     },
     "parakeet-tdt_ctc-0.6b-ja": {
         "repo": "sakasegawa/parakeet-tdt_ctc-0.6b-ja-GGUF",
@@ -80,6 +82,7 @@ MODELS = {
         "sha256": "6ff90c5240f0778dfb44816916eb3c8e634645e120170d6ae43c0f50a11d79d0",
         "license": "CC-BY-4.0", "size": 661012416,
         "weight_type": "Q8_0", "japanese_only": True, "prompt": False,
+        "keywords": False, "focus_mode": False, "transcript_mode": False, "chunk_size_ms": False,
     },
     # Converted from Qwen/Qwen3-ASR-0.6B@5eb144179a02acc5e5ba31e748d22b0cf3e303b0.
     "qwen3-asr-0.6b": {
@@ -89,6 +92,7 @@ MODELS = {
         "sha256": "416e10c15b4a3d9002bd337d18fc450233fdf68502b6e10d1379d2789838afd0",
         "license": "Apache-2.0", "size": 841502336,
         "weight_type": "Q8_0", "japanese_only": False, "prompt": True,
+        "keywords": False, "focus_mode": False, "transcript_mode": False, "chunk_size_ms": False,
     },
     "qwen3-asr-1.7b": {
         "repo": "sakasegawa/Qwen3-ASR-1.7B-GGUF",
@@ -97,6 +101,7 @@ MODELS = {
         "sha256": "5f219b78a1d9c3b9e97da27708b36f8a0bc1bfc1650b541c0a6dbaf87c9a62d0",
         "license": "Apache-2.0", "size": 2176109216,
         "weight_type": "Q8_0", "japanese_only": False, "prompt": True,
+        "keywords": False, "focus_mode": False, "transcript_mode": False, "chunk_size_ms": False,
     },
 }
 DEFAULT_MODEL = "haas-ja-v1.5"
@@ -350,6 +355,14 @@ class SpeechCppBackend(OpenAICompatibleBackend):
         self.weight_type: str = pinned.get("weight_type", "Q8_0")
         self.japanese_only: bool = pinned.get("japanese_only", True)
         self.accepts_prompt: bool = pinned.get("prompt", False)
+        self.accepts_keywords: bool = pinned.get("keywords", False)
+        self.supports_focus_mode: bool = pinned.get("focus_mode", False)
+        self.supports_transcript_mode: bool = pinned.get("transcript_mode", False)
+        self.supports_chunk_size_ms: bool = pinned.get("chunk_size_ms", False)
+        self.custom_vocab_boost: bool = (
+            os.environ.get("ASR_SPEECH_CPP_CUSTOM_VOCAB_BOOST", "1").strip().lower()
+            not in {"0", "false", "off"}
+        )
         self.model_name = f"speech.cpp:{self.catalog_id}:{self.weight_type}"
         # Never send inherited credentials to the unauthenticated local server.
         self.api_key = None
@@ -378,9 +391,24 @@ class SpeechCppBackend(OpenAICompatibleBackend):
             # than probing a free port and trusting some other process on it.
             ready = threading.Event()
             state: dict[str, Any] = {}
+            serve_args = [
+                str(executable.resolve()), "serve", str(model.resolve()), "--host", "127.0.0.1",
+                "--port", "0", "--device", "Vulkan0",
+            ]
+            if self.supports_transcript_mode:
+                mode = os.environ.get("ASR_SPEECH_CPP_TRANSCRIPT_MODE", "").strip()
+                if mode == "intended":
+                    serve_args.extend(["--transcript-mode", "intended"])
+            if self.supports_chunk_size_ms:
+                chunk_ms = os.environ.get("ASR_SPEECH_CPP_CHUNK_SIZE_MS", "").strip()
+                if chunk_ms.isdigit() and 80 <= int(chunk_ms) <= 160:
+                    serve_args.extend(["--chunk-size-ms", chunk_ms])
+            if self.supports_focus_mode:
+                voice_path = os.environ.get("ASR_SPEECH_CPP_FOCUS_VOICE", "").strip()
+                if voice_path and Path(voice_path).suffix.lower() in {".wav", ".gguf"} and Path(voice_path).is_file():
+                    serve_args.extend(["--add-voice", f"focus={voice_path}", "--voice", "focus"])
             self.process = subprocess.Popen(
-                [str(executable.resolve()), "serve", str(model.resolve()), "--host", "127.0.0.1",
-                 "--port", "0", "--device", "Vulkan0"],
+                serve_args,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 env=server_environment(),
@@ -438,10 +466,42 @@ class SpeechCppBackend(OpenAICompatibleBackend):
             raise BackendError("speech_cpp_language", "This model recognizes Japanese only; select faster-whisper for other languages")
         if self.process is None or self.process.poll() is not None:
             raise BackendError("speech_cpp_unavailable", "speech.cpp is not running; reload the model or select faster-whisper")
-        # FastConformer does not accept OpenAI's text prompt: the app applies
-        # its deterministic dictionary after recognition (native Haas keyword
-        # boosting needs structured entries, not a lossy prompt parse).
-        # Qwen3-ASR takes the dictionary terms as its context prompt.
+        # Haas models accept structured user-dictionary `keywords` (never free-text
+        # `prompt`), guarded against false triggers; Qwen3-ASR takes `prompt`;
+        # Parakeet takes neither.
+        if self.accepts_keywords and self.custom_vocab_boost and prompt:
+            if self.client is None:
+                raise BackendError("model_not_loaded", "Load the API backend before transcription")
+            data: dict[str, str] = {
+                "model": self.model_id,
+                "response_format": "json",
+                "keywords": prompt,
+                "keywords_guard": "true",
+            }
+            if language:
+                data["language"] = language.split("-", 1)[0]
+            self.raise_if_cancelled()
+            try:
+                with audio_path.open("rb") as audio:
+                    response = self.client.post(
+                        "audio/transcriptions",
+                        data=data,
+                        files={"file": (audio_path.name, audio, "audio/wav")},
+                    )
+                if response.status_code >= 400:
+                    raise BackendError(
+                        "api_request_failed",
+                        f"Transcription API returned HTTP {response.status_code}",
+                    )
+                payload = response.json()
+                text = payload.get("text")
+                if not isinstance(text, str):
+                    raise BackendError("invalid_api_response", "Transcription API response has no text field")
+                return text, [{"start": 0.0, "end": 0.0, "speaker": None, "text": text}]
+            except BackendError:
+                raise
+            except (OSError, ValueError) as exc:
+                raise BackendError("api_request_failed", "speech.cpp transcription request failed") from exc
         return super().transcribe(audio_path, prompt if self.accepts_prompt else None, language, decoding)
 
     def unload(self) -> None:

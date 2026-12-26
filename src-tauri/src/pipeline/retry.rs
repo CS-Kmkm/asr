@@ -83,9 +83,10 @@ pub(crate) async fn run(
         let retry_context = retry_app_context(&source);
         let metrics = storage.metrics_for(mode, source.app_category.as_deref());
         let prompt = storage
-            .dictionary_asr_prompt_for(
+            .dictionary_asr_prompt_for_model(
                 crate::app_context::asr_prompt_context(mode, retry_context.as_ref()),
                 &settings.asr_backend,
+                settings.model_id.as_deref(),
             )
             .unwrap_or_default();
         let asr_started = Instant::now();

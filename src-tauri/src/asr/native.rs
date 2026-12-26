@@ -109,9 +109,32 @@ pub(crate) struct Speech {
     model_size: u64,
     japanese_only: bool,
     accepts_prompt: bool,
+    accepts_keywords: bool,
+    transcript_mode: Option<&'static str>,
+    chunk_size_ms: Option<u16>,
+    focus_voice: Option<String>,
     bundled_runtime: bool,
     cache_home: PathBuf,
     offline_only: bool,
+}
+
+fn resolve_focus_voice_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    let valid_ext = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("gguf"));
+    if !valid_ext {
+        return None;
+    }
+    fs::metadata(path)
+        .ok()
+        .is_some_and(|meta| meta.is_file())
+        .then(|| trimmed.to_owned())
 }
 
 /// The device the native worker starts on, and whether a failed Vulkan start
@@ -174,6 +197,19 @@ pub(crate) fn command_for(
     let accepts_prompt = model.vocabulary.as_deref() == Some("prompt");
     let source = model.source.as_ref()?;
     let model_id = model.model_id.as_deref()?;
+    let is_haas = model_id.starts_with("haas-");
+    let is_haas_v15 = model_id == "haas-ja-v1.5";
+    let accepts_keywords = is_haas && settings.speech_cpp_custom_vocab_boost;
+    let transcript_mode =
+        (is_haas_v15 && settings.speech_cpp_transcript_mode == "intended").then_some("intended");
+    let chunk_size_ms = is_haas_v15
+        .then_some(settings.speech_cpp_chunk_size_ms)
+        .flatten()
+        .filter(|ms| (80..=160).contains(ms));
+    let focus_voice_path = is_haas_v15
+        .then_some(settings.speech_cpp_focus_voice_path.as_deref())
+        .flatten()
+        .and_then(resolve_focus_voice_path);
     let model_size = source.size_bytes?;
     let bundled_runtime = BUNDLED_RUNTIME.get();
     let runtime = bundled_runtime
@@ -187,15 +223,21 @@ pub(crate) fn command_for(
         .map(|&(name, sha256)| (runtime.join(name), sha256))
         .collect();
     artifacts.insert(MODEL_ARTIFACT, (weights.clone(), source.sha256.as_deref()?));
+    let mut args = vec![
+        "worker".into(),
+        weights.to_str()?.into(),
+        "--device".into(),
+        device.into(),
+    ];
+    let focus_voice = focus_voice_path.map(|voice_path| {
+        args.push("--add-voice".into());
+        args.push(format!("focus={voice_path}"));
+        "focus".to_owned()
+    });
     Some(WorkerCommand {
         program: runtime.join("speech.exe"),
-        args: vec![
-            "worker".into(),
-            weights.to_str()?.into(),
-            "--device".into(),
-            device.into(),
-        ],
-        env: Vec::new(),
+        args,
+        env: vec![("SPEECH_NO_UPDATE_CHECK".into(), "1".into())],
         current_dir: Some(runtime),
         quantization: Some(settings.model_quantization.clone()),
         provision: None,
@@ -208,6 +250,10 @@ pub(crate) fn command_for(
             model_size,
             japanese_only,
             accepts_prompt,
+            accepts_keywords,
+            transcript_mode,
+            chunk_size_ms,
+            focus_voice,
             bundled_runtime: bundled_runtime.is_some(),
             cache_home: home,
             offline_only: settings.offline_only,
@@ -372,6 +418,46 @@ impl Speech {
     }
 }
 
+/// Builds the `speech.exe voice` command to enroll a Haas-ja-v1.5 Focus Mode
+/// voiceprint (`.gguf`) from one or more reference recordings (`.wav`, 0.5–60 s).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn voice_enroll_command(
+    settings: &crate::types::Settings,
+    reference_wavs: &[PathBuf],
+    output_gguf: &Path,
+) -> Option<WorkerCommand> {
+    if !crate::types::SPEECH_CPP_SUPPORTED || reference_wavs.is_empty() {
+        return None;
+    }
+    let home = crate::model_catalog::speech_cpp_home()?;
+    let model = crate::model_catalog::pinned_model("speech-cpp", MODEL_ID)?;
+    let source = model.source.as_ref()?;
+    let bundled_runtime = BUNDLED_RUNTIME.get();
+    let runtime = bundled_runtime
+        .cloned()
+        .unwrap_or_else(|| home.join(format!("runtime-{VERSION}")));
+    let weights = home
+        .join(source.revision.as_deref()?)
+        .join(source.file.as_deref()?);
+    let mut args = vec!["voice".into(), weights.to_str()?.into()];
+    for wav in reference_wavs {
+        args.push(wav.to_str()?.into());
+    }
+    args.push(output_gguf.to_str()?.into());
+    args.push("--device".into());
+    args.push("cpu".into());
+    Some(WorkerCommand {
+        program: runtime.join("speech.exe"),
+        args,
+        env: vec![("SPEECH_NO_UPDATE_CHECK".into(), "1".into())],
+        current_dir: Some(runtime),
+        quantization: Some(settings.model_quantization.clone()),
+        provision: None,
+        source_required: false,
+        native: None,
+    })
+}
+
 /// The same worker on the CPU, when a failed Vulkan start may fall back.
 pub(super) fn cpu_fallback(command: &WorkerCommand) -> Option<WorkerCommand> {
     let speech = command
@@ -407,6 +493,20 @@ impl Protocol {
             || ready["model"]["weight_type"] != "Q8_0"
         {
             return Err(protocol_error("invalid speech.cpp readiness response"));
+        }
+        if let Some(voice) = &speech.focus_voice {
+            if let Some(options) = ready["model"]["options"].as_array() {
+                let registered = options
+                    .iter()
+                    .find(|option| option["name"] == "voice")
+                    .and_then(|option| option["choices"].as_array())
+                    .is_some_and(|choices| choices.iter().any(|choice| choice == voice));
+                if !registered {
+                    return Err(protocol_error(
+                        "speech.cpp worker did not register the configured focus voice",
+                    ));
+                }
+            }
         }
         Ok(Self {
             speech,
@@ -531,6 +631,20 @@ impl Protocol {
                     if let Some(prompt) = request["prompt"].as_str().filter(|p| !p.is_empty()) {
                         options["prompt"] = json!(prompt);
                     }
+                } else if self.speech.accepts_keywords {
+                    if let Some(keywords) = request["prompt"].as_str().filter(|p| !p.is_empty()) {
+                        options["keywords"] = json!(keywords);
+                        options["keywords_guard"] = json!(true);
+                    }
+                }
+                if let Some(voice) = &self.speech.focus_voice {
+                    options["voice"] = json!(voice);
+                }
+                if let Some(mode) = self.speech.transcript_mode {
+                    options["transcript_mode"] = json!(mode);
+                }
+                if let Some(chunk_ms) = self.speech.chunk_size_ms {
+                    options["chunk_size_ms"] = json!(chunk_ms);
                 }
                 send(pipe, options).await?;
                 return Ok(());

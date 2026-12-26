@@ -83,6 +83,76 @@ fn scope_matches(scope: Option<&str>, context: Option<&crate::types::AppContext>
     app_scope.as_deref() == Some(scope) || scope == format!("category:{}", context.category)
 }
 
+/// Formats user-registered dictionary entries into speech.cpp Haas `keywords`
+/// syntax (`Surface=Reading1,Reading2` or `Surface`, one per line).
+/// Strictly consumes persisted user dictionary entries (never screen-derived
+/// identifiers) and omits `auto`-entry readings (which are misrecognized forms).
+pub(crate) fn format_speech_cpp_keywords(
+    entries: &[crate::types::DictionaryEntry],
+) -> Option<String> {
+    const MAX_ENTRIES: usize = 64;
+    const MAX_CHARS: usize = 1200;
+
+    fn clean_token(raw: &str) -> Option<&str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '=' | ','))
+        {
+            return None;
+        }
+        Some(trimmed)
+    }
+
+    let mut lines = Vec::new();
+    let mut seen_surfaces = std::collections::HashSet::new();
+    let mut total_chars = 0usize;
+
+    for entry in entries {
+        if lines.len() >= MAX_ENTRIES {
+            break;
+        }
+        let Some(surface) = clean_token(&entry.surface) else {
+            continue;
+        };
+        let surface_lower = surface.to_lowercase();
+        if !seen_surfaces.insert(surface_lower.clone()) {
+            continue;
+        }
+        let mut readings = Vec::new();
+        let mut seen_readings = std::collections::HashSet::new();
+        let reading_iter = (entry.source == "manual")
+            .then_some(entry.reading.as_str())
+            .into_iter()
+            .chain(entry.aliases.iter().map(String::as_str));
+        for candidate in reading_iter {
+            let Some(reading) = clean_token(candidate) else {
+                continue;
+            };
+            let reading_lower = reading.to_lowercase();
+            if reading_lower == surface_lower || !seen_readings.insert(reading_lower) {
+                continue;
+            }
+            readings.push(reading);
+        }
+        let line = if readings.is_empty() {
+            surface.to_owned()
+        } else {
+            format!("{surface}={}", readings.join(","))
+        };
+        let separator = usize::from(!lines.is_empty());
+        let line_chars = line.chars().count();
+        if total_chars + separator + line_chars > MAX_CHARS {
+            break;
+        }
+        total_chars += separator + line_chars;
+        lines.push(line);
+    }
+
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("database operation failed")]
@@ -2293,16 +2363,39 @@ impl Storage {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub fn dictionary_asr_prompt_for(
         &self,
         context: Option<&crate::types::AppContext>,
         backend: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.dictionary_asr_prompt_for_model(context, backend, None)
+    }
+
+    pub fn dictionary_asr_prompt_for_model(
+        &self,
+        context: Option<&crate::types::AppContext>,
+        backend: &str,
+        model_id: Option<&str>,
     ) -> Result<Option<String>, StorageError> {
         let entries = self
             .list_dictionary()?
             .into_iter()
             .filter(|entry| scope_matches(entry.app_scope.as_deref(), context))
             .collect::<Vec<_>>();
+        if backend == "speech-cpp" {
+            let effective = model_id
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .or_else(|| crate::model_catalog::default_pinned_model("speech-cpp"))
+                .unwrap_or("haas-ja-v1.5");
+            if effective.starts_with("haas-") {
+                return Ok(format_speech_cpp_keywords(&entries));
+            }
+            if effective.starts_with("parakeet-") {
+                return Ok(None);
+            }
+        }
         let mut terms = Vec::new();
         let mut length = 0;
         let mut push_within = |term: String, separator: usize, budget: usize| {
@@ -7475,6 +7568,71 @@ mod tests {
                 .as_deref(),
             Some("AutoTerm")
         );
+    }
+
+    #[test]
+    fn speech_cpp_keywords_format_user_dictionary_only_for_haas_models() {
+        let storage = Storage::in_memory().unwrap();
+        let haas_aliases = vec!["ハウス".to_owned(), "ハース".to_owned()];
+        let no_aliases = Vec::new();
+        storage
+            .add_dictionary_entry(&NewDictionaryEntry {
+                reading: "ハース",
+                surface: "Haas",
+                category: None,
+                aliases: &haas_aliases,
+                priority: 10,
+                app_scope: None,
+            })
+            .unwrap();
+        storage
+            .add_dictionary_entry(&NewDictionaryEntry {
+                reading: "ローカルボイス",
+                surface: "LocalVoice",
+                category: None,
+                aliases: &no_aliases,
+                priority: 5,
+                app_scope: None,
+            })
+            .unwrap();
+        // Auto-learned entry: misrecognized reading must NOT be sent as a Haas reading.
+        let candidate = storage
+            .add_dictionary_candidate_from_correction("auto term", "AutoTerm", None)
+            .unwrap()
+            .unwrap();
+        storage.confirm_dictionary_candidate(candidate).unwrap();
+
+        // Default speech-cpp model (haas-ja-v1.5) and haas-ja-v1.0 format Haas keywords.
+        for model in [None, Some("haas-ja-v1.5"), Some("haas-ja-v1.0")] {
+            let keywords = storage
+                .dictionary_asr_prompt_for_model(None, "speech-cpp", model)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                keywords, "Haas=ハース,ハウス\nLocalVoice=ローカルボイス\nAutoTerm",
+                "model={model:?}"
+            );
+        }
+
+        // Parakeet does not support keywords or prompt.
+        assert_eq!(
+            storage
+                .dictionary_asr_prompt_for_model(
+                    None,
+                    "speech-cpp",
+                    Some("parakeet-tdt_ctc-0.6b-ja")
+                )
+                .unwrap(),
+            None
+        );
+
+        // Qwen3-ASR keeps the free-text prompt format.
+        let qwen_prompt = storage
+            .dictionary_asr_prompt_for_model(None, "speech-cpp", Some("qwen3-asr-0.6b"))
+            .unwrap()
+            .unwrap();
+        assert!(qwen_prompt.contains("ハース => Haas"));
+        assert!(qwen_prompt.contains("AutoTerm"));
     }
 
     #[test]

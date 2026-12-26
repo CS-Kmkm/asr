@@ -232,11 +232,22 @@ class SpeechCppTests(IsolatedWorkerTestCase):
         backend.client.close()
         self.assertEqual(text, '日本語')
         self.assertNotIn(b'name="prompt"', captured[0])
+        self.assertIn(b'name="keywords"', captured[0])
+        self.assertIn(b'name="keywords_guard"\r\n\r\ntrue\r\n', captured[0])
         self.assertIn(b'\r\n\r\nja\r\n', captured[0])
         backend.process.poll.return_value = 1
         with self.assertRaises(BackendError) as caught:
             backend.transcribe(Path('absent.wav'), None, 'ja')
         self.assertEqual(caught.exception.code, 'speech_cpp_unavailable')
+
+    def test_parakeet_receives_neither_prompt_nor_keywords(self):
+        with tempfile.TemporaryDirectory() as folder:
+            backend, captured = self._running('parakeet-tdt_ctc-0.6b-ja')
+            path = Path(folder) / 'audio.wav'
+            path.write_bytes(b'RIFF')
+            backend.transcribe(path, 'Haas=ハース', 'ja-JP')
+            self.assertNotIn(b'name="prompt"', captured[0])
+            self.assertNotIn(b'name="keywords"', captured[0])
 
     def _running(self, model_id):
         with patch.dict(os.environ, {'ASR_MODEL_ID': model_id}):
