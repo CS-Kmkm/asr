@@ -29,6 +29,7 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       nCpuMoe: 28,
       moeCacheMib: null,
       moeCacheFit: true,
+      extraShards: [],
       reasoningOff: true,
     },
   },
@@ -61,6 +62,7 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       nCpuMoe: 24,
       moeCacheMib: null,
       moeCacheFit: true,
+      extraShards: [],
       reasoningOff: true,
     },
   },
@@ -71,6 +73,7 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
     model: "strata",
     server: {
       autoStart: false,
+      extraShards: [],
     },
   },
 ];
@@ -100,16 +103,26 @@ function parseOptionalInt(value: string): number | null {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+function parseExtraShards(text: string): string[] {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
 export function LocalServerSettings({ settings, onSave, recording }: { settings: Settings; onSave: (patch: Partial<Settings>) => void; recording: boolean }) {
   const { language, t } = useI18n();
   const [draft, setDraft] = useState<LocalServerConfig>(() => normalizeServer(settings.localServer));
+  const [shardsText, setShardsText] = useState<string>(() => (settings.localServer.extraShards ?? []).join("\n"));
   const [status, setStatus] = useState<LocalServerStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  useEffect(() => setDraft(normalizeServer(settings.localServer)), [settings.localServer]);
+  useEffect(() => {
+    const normalized = normalizeServer(settings.localServer);
+    setDraft(normalized);
+    setShardsText((normalized.extraShards ?? []).join("\n"));
+  }, [settings.localServer]);
   useEffect(() => { let active = true; void getLocalServerStatus().then(value => { if (active) setStatus(value ?? null); }).catch(() => {}); return () => { active = false; }; }, []);
-  const unsaved = JSON.stringify(draft) !== JSON.stringify(normalizeServer(settings.localServer));
+  const draftWithShards = { ...draft, extraShards: parseExtraShards(shardsText) };
+  const unsaved = JSON.stringify(draftWithShards) !== JSON.stringify(normalizeServer(settings.localServer));
   async function manage(action: "start" | "stop" | "refresh") {
     const request = ++generation.current;
     setBusy(true); setError("");
@@ -123,14 +136,14 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
   function applyPreset(presetId: string) {
     const preset = LOCAL_MOE_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
-    const nextServer = normalizeServer({ ...draft, ...preset.server });
+    const nextServer = normalizeServer({ ...normalizeServer(settings.localServer), ...preset.server });
     setDraft(nextServer);
+    setShardsText((nextServer.extraShards ?? []).join("\n"));
     const patch: Partial<Settings> = { localServer: nextServer };
     if (preset.baseUrl) patch.localCorrectionBaseUrl = preset.baseUrl;
     if (preset.model) patch.localCorrectionModel = preset.model;
     onSave(patch);
   }
-  const shardsText = (draft.extraShards ?? []).join("\n");
   return <section className="panel local-server">
     <div className="setting-title">
       <h3 className="subsection-title">{t("Local AI server")}</h3>
@@ -180,7 +193,7 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
         </label>
         <label className="form-field wide">
           <span>{t("Extra GGUF shards (Qwen4 PLE, one path per line)")}</span>
-          <textarea rows={2} value={shardsText} placeholder="C:\models\Qwen4-35B-A3B-ple-Q4_0.gguf" onChange={event => setDraft({ ...draft, extraShards: event.target.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean) })} />
+          <textarea rows={2} value={shardsText} placeholder="C:\models\Qwen4-35B-A3B-ple-Q4_0.gguf" onChange={event => setShardsText(event.target.value)} />
         </label>
       </div>
       <div className="form-toggle-row">
@@ -196,7 +209,7 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
         <Toggle label={t("Start local server when AI is needed")} checked={draft.autoStart} onChange={autoStart => setDraft({ ...draft, autoStart })} />
       </div>
       <div className="button-row">
-        <button className="primary" disabled={!unsaved || !Number.isInteger(draft.contextSize) || !Number.isInteger(draft.gpuLayers)} onClick={() => onSave({ localServer: draft })}>{t("Save server configuration")}</button>
+        <button className="primary" disabled={!unsaved || !Number.isInteger(draft.contextSize) || !Number.isInteger(draft.gpuLayers)} onClick={() => onSave({ localServer: draftWithShards })}>{t("Save server configuration")}</button>
         <button disabled={unsaved} onClick={() => void manage("start")}>{t("Start server")}</button>
         <button onClick={() => void manage("refresh")}>{t("Refresh")}</button>
       </div>

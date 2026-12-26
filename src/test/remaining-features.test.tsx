@@ -76,13 +76,26 @@ test("MoE server controls and RTX 3060 / sync-strata presets save cleanly", asyn
     localServer: expect.objectContaining({ autoStart: false }),
   });
 
-  // Manual edit of extra shards & Save button
+  // Manual edit of extra shards preserves spaces and trailing newlines while typing
   onSave.mockClear();
-  fireEvent.change(screen.getByRole("textbox", { name: /Extra GGUF shards/ }), { target: { value: "C:\\models\\ple.gguf\n" } });
+  const shardsBox = screen.getByRole("textbox", { name: /Extra GGUF shards/ }) as HTMLTextAreaElement;
+  fireEvent.change(shardsBox, { target: { value: "C:\\Program Files\\models\\ple.gguf \n" } });
+  expect(shardsBox.value).toBe("C:\\Program Files\\models\\ple.gguf \n");
   fireEvent.click(screen.getByRole("button", { name: "Save server configuration" }));
   expect(onSave).toHaveBeenCalledWith({
     localServer: expect.objectContaining({
-      extraShards: ["C:\\models\\ple.gguf"],
+      extraShards: ["C:\\Program Files\\models\\ple.gguf"],
+    }),
+  });
+
+  // Switching to a non-Qwen4 preset clears stale extraShards
+  fireEvent.change(screen.getByRole("combobox", { name: "MoE / runtime preset" }), { target: { value: "gemma4-26b-3060" } });
+  expect(onSave).toHaveBeenLastCalledWith({
+    localCorrectionModel: "gemma-4-26b-a4b-it",
+    localServer: expect.objectContaining({
+      extraShards: [],
+      nCpuMoe: 24,
+      reasoningOff: true,
     }),
   });
 });

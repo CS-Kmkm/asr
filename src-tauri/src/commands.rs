@@ -4588,8 +4588,14 @@ fn validate_voice_enroll_inputs(
             return Err("Output directory for the voiceprint file does not exist.".into());
         }
     }
-    if resolved_out.to_str().is_none() {
+    let Some(resolved_out_str) = resolved_out.to_str() else {
         return Err("Output voiceprint path must be valid UTF-8.".into());
+    };
+    if resolved_out_str.len() > 1024 {
+        return Err(
+            "Output voiceprint path must be a non-empty .gguf file path of at most 1024 characters without control characters."
+                .into(),
+        );
     }
     Ok((validated_wavs, resolved_out))
 }
