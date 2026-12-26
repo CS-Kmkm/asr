@@ -316,6 +316,10 @@ pub struct LearnedStyleRule {
     pub modes: Vec<String>,
 }
 
+pub const LOCAL_SERVER_FLASH_ATTN_MODES: [&str; 3] = ["auto", "on", "off"];
+pub const LOCAL_SERVER_CACHE_TYPES: [&str; 7] =
+    ["f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalServerConfig {
@@ -324,6 +328,30 @@ pub struct LocalServerConfig {
     pub auto_start: bool,
     pub context_size: u32,
     pub gpu_layers: u32,
+    /// Optional llama-server `--flash-attn` mode (`"auto"`, `"on"`, `"off"`).
+    #[serde(default)]
+    pub flash_attn: Option<String>,
+    /// Optional ggml KV cache quantization type for K (`--cache-type-k`).
+    #[serde(default)]
+    pub cache_type_k: Option<String>,
+    /// Optional ggml KV cache quantization type for V (`--cache-type-v`).
+    #[serde(default)]
+    pub cache_type_v: Option<String>,
+    /// Optional CPU MoE layer count (`-ncmoe N`) for offloading MoE experts to RAM.
+    #[serde(default)]
+    pub n_cpu_moe: Option<u32>,
+    /// Optional MoE GPU expert cache budget in MiB (`--moe-cache-mib N`).
+    #[serde(default)]
+    pub moe_cache_mib: Option<u32>,
+    /// Auto-size the MoE GPU expert cache to fit available VRAM (`--moe-cache-fit`).
+    #[serde(default)]
+    pub moe_cache_fit: bool,
+    /// Optional extra GGUF shard paths (e.g. Qwen4 PLE/engram shards via `--shard`).
+    #[serde(default)]
+    pub extra_shards: Vec<String>,
+    /// Pass `--reasoning off` to llama-server so thinking models answer directly.
+    #[serde(default)]
+    pub reasoning_off: bool,
 }
 impl Default for LocalServerConfig {
     fn default() -> Self {
@@ -333,6 +361,14 @@ impl Default for LocalServerConfig {
             auto_start: false,
             context_size: 4096,
             gpu_layers: 0,
+            flash_attn: None,
+            cache_type_k: None,
+            cache_type_v: None,
+            n_cpu_moe: None,
+            moe_cache_mib: None,
+            moe_cache_fit: false,
+            extra_shards: Vec::new(),
+            reasoning_off: false,
         }
     }
 }

@@ -1402,23 +1402,37 @@ fn push_visible_delta(delta: &str, text: &mut String, on_update: &mut impl FnMut
     }
 }
 
-const THINK_OPEN_TAG: &str = "<think>";
-const THINK_CLOSE_TAG: &str = "</think>";
+/// Thought-block tag pairs emitted by local reasoning models (Qwen3/Qwen4,
+/// Gemma 4, and Nemotron/edama-petit). Each opener maps to the closing tag(s)
+/// that end its block.
+const THINK_TAG_SPECS: &[(&str, &[&str])] = &[
+    ("<think>", &["</think>"]),
+    ("<thought>", &["</thought>"]),
+    ("<|thought|>", &["<thought|>", "<|thought|>"]),
+    ("<|channel>thought", &["<channel|>"]),
+];
+
+/// Stray closing tags emitted at the very start of `content` when a server's
+/// chat template pre-opened a thinking block in the prompt.
+const STRAY_LEADING_CLOSE_TAGS: &[&str] = &["</think>", "</thought>", "<thought|>", "<channel|>"];
 
 #[derive(Default)]
 enum ThinkState {
-    /// Only whitespace or a prefix of the opening tag has been received.
+    /// Only whitespace or a prefix of an opening or stray closing tag has been received.
     #[default]
     Leading,
-    Thinking,
+    Thinking(&'static [&'static str]),
     /// The block is closed; whitespace separating it from the answer is dropped.
     AfterThinking,
     Passthrough,
 }
 
-/// Removes one leading `<think>...</think>` block that reasoning models such
-/// as Qwen3 may emit in `content`, before any text reaches the preview or the
-/// result. Tags may be split across streaming deltas.
+/// Removes one leading thought block (e.g. `<think>...</think>`,
+/// `<thought>...</thought>`, Gemma 4 `<|thought|>...<thought|>` /
+/// `<|channel>thought...<channel|>`) or stray leading closing tag that local
+/// reasoning models (Qwen3/Qwen4, Gemma 4, edama-petit) may emit in `content`,
+/// before any text reaches the preview or the result. Tags may be split across
+/// streaming deltas.
 #[derive(Default)]
 struct LeadingThinkFilter {
     state: ThinkState,
@@ -1436,24 +1450,44 @@ impl LeadingThinkFilter {
             match self.state {
                 ThinkState::Leading => {
                     let leading = self.pending.trim_start();
-                    if let Some(rest) = leading.strip_prefix(THINK_OPEN_TAG) {
+                    if let Some((rest, closes)) = THINK_TAG_SPECS
+                        .iter()
+                        .find_map(|(open, closes)| leading.strip_prefix(open).map(|r| (r, *closes)))
+                    {
                         self.pending = rest.to_owned();
-                        self.state = ThinkState::Thinking;
-                    } else if THINK_OPEN_TAG.starts_with(leading) {
+                        self.state = ThinkState::Thinking(closes);
+                    } else if let Some(rest) = STRAY_LEADING_CLOSE_TAGS
+                        .iter()
+                        .find_map(|close| leading.strip_prefix(close))
+                    {
+                        self.pending = rest.to_owned();
+                        self.state = ThinkState::AfterThinking;
+                    } else if THINK_TAG_SPECS
+                        .iter()
+                        .any(|(open, _)| open.starts_with(leading))
+                        || STRAY_LEADING_CLOSE_TAGS
+                            .iter()
+                            .any(|close| close.starts_with(leading))
+                    {
                         return String::new();
                     } else {
                         self.state = ThinkState::Passthrough;
                         return std::mem::take(&mut self.pending);
                     }
                 }
-                ThinkState::Thinking => {
-                    if let Some(end) = self.pending.find(THINK_CLOSE_TAG) {
-                        self.pending.drain(..end + THINK_CLOSE_TAG.len());
+                ThinkState::Thinking(closes) => {
+                    if let Some((end, close_len)) = closes
+                        .iter()
+                        .filter_map(|close| self.pending.find(close).map(|pos| (pos, close.len())))
+                        .min_by_key(|(pos, _)| *pos)
+                    {
+                        self.pending.drain(..end + close_len);
                         self.state = ThinkState::AfterThinking;
                     } else {
                         // Keep only a tail that may begin a split closing tag.
+                        let max_close_len = closes.iter().map(|c| c.len()).max().unwrap_or(1);
                         let mut keep_from =
-                            self.pending.len().saturating_sub(THINK_CLOSE_TAG.len() - 1);
+                            self.pending.len().saturating_sub(max_close_len - 1);
                         while !self.pending.is_char_boundary(keep_from) {
                             keep_from += 1;
                         }
@@ -1480,7 +1514,7 @@ impl LeadingThinkFilter {
         let pending = std::mem::take(&mut self.pending);
         match std::mem::take(&mut self.state) {
             ThinkState::Leading => Ok(pending),
-            ThinkState::Thinking => Err(CorrectionError::InvalidResponse(
+            ThinkState::Thinking(_) => Err(CorrectionError::InvalidResponse(
                 "local completion ended inside an unterminated think block".into(),
             )),
             ThinkState::AfterThinking | ThinkState::Passthrough => Ok(String::new()),
@@ -2992,6 +3026,87 @@ mod tests {
             run(&["<think>", "never closed"]),
             Err(CorrectionError::InvalidResponse(_))
         ));
+    }
+
+    #[test]
+    fn leading_think_filter_strips_gemma4_and_qwen4_thought_variants() {
+        let run = |deltas: &[&str]| {
+            let mut filter = LeadingThinkFilter::default();
+            let mut visible = deltas
+                .iter()
+                .map(|delta| filter.push(delta))
+                .collect::<String>();
+            visible.push_str(&filter.finish()?);
+            Ok::<_, CorrectionError>(visible)
+        };
+        // Gemma 4 <|thought|>...<thought|> and <|thought|>...<|thought|>
+        assert_eq!(
+            run(&["<|thou", "ght|>plan<thou", "ght|>\n\n修正後の文"]).unwrap(),
+            "修正後の文"
+        );
+        assert_eq!(
+            run(&["<|thought|>hidden<|thought|> clean"]).unwrap(),
+            "clean"
+        );
+        // Gemma 4 <|channel>thought...<channel|>
+        assert_eq!(
+            run(&["<|chan", "nel>thought\nreasoning<chan", "nel|>\n結果"]).unwrap(),
+            "結果"
+        );
+        // Plain <thought>...</thought>
+        assert_eq!(
+            run(&["<thought>plan</thought>\n修正済み"]).unwrap(),
+            "修正済み"
+        );
+        // Prompt-pre-opened stray closing tags (Qwen4 / Gemma 4)
+        assert_eq!(run(&["</thi", "nk>\n\n結果"]).unwrap(), "結果");
+        assert_eq!(run(&["<thought|>\n結果"]).unwrap(), "結果");
+        assert_eq!(run(&["<channel|>\n結果"]).unwrap(), "結果");
+        // Unterminated Gemma 4 thought block is rejected
+        assert!(matches!(
+            run(&["<|thought|>still thinking"]),
+            Err(CorrectionError::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            run(&["<|channel>thought\nstill thinking"]),
+            Err(CorrectionError::InvalidResponse(_))
+        ));
+    }
+
+    #[test]
+    fn local_stream_ignores_sync_strata_reasoning_content_deltas() {
+        let mut text = String::new();
+        let mut think = LeadingThinkFilter::default();
+        let mut previews = Vec::new();
+        let mut preview = |value: &str| previews.push(value.to_owned());
+        let mut usage = None;
+        for event in [
+            r#"{"choices":[{"delta":{"role":"assistant","reasoning_content":"hidden plan"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"content":"修正後のテキスト"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"prefix_state":{"result":"hit","cached_tokens":420,"evaluated_tokens":18}}"#,
+        ] {
+            let done = apply_local_stream_event_with_usage(
+                event,
+                &mut think,
+                &mut text,
+                &mut preview,
+                &mut usage,
+            )
+            .unwrap();
+            if done {
+                break;
+            }
+        }
+        assert_eq!(text, "修正後のテキスト");
+        assert_eq!(previews, ["修正後のテキスト"]);
+        assert_eq!(
+            usage,
+            Some(PrefixStateUsage {
+                result: "hit".into(),
+                cached_tokens: 420,
+                evaluated_tokens: 18,
+            })
+        );
     }
 
     #[test]

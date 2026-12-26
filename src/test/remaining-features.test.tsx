@@ -46,3 +46,43 @@ test("stop remains available during server startup and ignores its late response
   await act(async () => { finish({ state: "ready", pid: 123, readyMs: 42 }); });
   expect(screen.getByRole("status").textContent).toBe("Server stopped");
 });
+
+test("MoE server controls and RTX 3060 / sync-strata presets save cleanly", async () => {
+  const onSave = vi.fn();
+  render(<I18nProvider language="en"><LocalServerSettings settings={defaultSettings} onSave={onSave} recording={false} /></I18nProvider>);
+  await waitFor(() => expect(api.getLocalServerStatus).toHaveBeenCalled());
+
+  // Apply Qwen4-35B-A3B RTX 3060 12GB preset
+  fireEvent.change(screen.getByRole("combobox", { name: "MoE / runtime preset" }), { target: { value: "qwen4-35b-3060" } });
+  expect(onSave).toHaveBeenLastCalledWith({
+    localCorrectionModel: "Qwen4-35B-A3B",
+    localServer: expect.objectContaining({
+      contextSize: 4096,
+      gpuLayers: 99,
+      flashAttn: "on",
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q4_0",
+      nCpuMoe: 32,
+      moeCacheFit: true,
+      reasoningOff: true,
+    }),
+  });
+
+  // Apply external sync-strata loopback preset
+  fireEvent.change(screen.getByRole("combobox", { name: "MoE / runtime preset" }), { target: { value: "sync-strata-external" } });
+  expect(onSave).toHaveBeenLastCalledWith({
+    localCorrectionBaseUrl: "http://127.0.0.1:8080/v1",
+    localCorrectionModel: "strata",
+    localServer: expect.objectContaining({ autoStart: false }),
+  });
+
+  // Manual edit of extra shards & Save button
+  onSave.mockClear();
+  fireEvent.change(screen.getByRole("textbox", { name: /Extra GGUF shards/ }), { target: { value: "C:\\models\\ple.gguf\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save server configuration" }));
+  expect(onSave).toHaveBeenCalledWith({
+    localServer: expect.objectContaining({
+      extraShards: ["C:\\models\\ple.gguf"],
+    }),
+  });
+});

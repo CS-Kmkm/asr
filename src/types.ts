@@ -123,7 +123,23 @@ export interface Settings {
   learnedStyleRules: LearnedStyleRule[];
   localServer: LocalServerConfig;
 }
-export interface LocalServerConfig { executablePath: string; modelPath: string; autoStart: boolean; contextSize: number; gpuLayers: number; }
+export type LocalServerFlashAttn = "auto" | "on" | "off";
+export type LocalServerCacheType = "f16" | "bf16" | "q8_0" | "q4_0" | "q4_1" | "q5_0" | "q5_1";
+export interface LocalServerConfig {
+  executablePath: string;
+  modelPath: string;
+  autoStart: boolean;
+  contextSize: number;
+  gpuLayers: number;
+  flashAttn?: LocalServerFlashAttn | null;
+  cacheTypeK?: LocalServerCacheType | null;
+  cacheTypeV?: LocalServerCacheType | null;
+  nCpuMoe?: number | null;
+  moeCacheMib?: number | null;
+  moeCacheFit?: boolean;
+  extraShards?: string[];
+  reasoningOff?: boolean;
+}
 export interface LocalServerStatus { state: "stopped" | "starting" | "ready"; pid: number | null; readyMs: number | null; }
 export type StylePreference = "formal" | "casual" | "bullets" | "paragraphs";
 export interface LearnedStyleRule { preference: StylePreference; scope: string; modes: DictionaryMode[]; }

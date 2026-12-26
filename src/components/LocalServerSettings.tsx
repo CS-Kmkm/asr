@@ -1,19 +1,115 @@
 import { useEffect, useRef, useState } from "react";
 import { getLocalServerStatus, startLocalServer, stopLocalServer } from "../api";
 import { useI18n, translateAppMessage } from "../i18n";
-import type { LocalServerStatus, Settings } from "../types";
+import type { LocalServerCacheType, LocalServerConfig, LocalServerFlashAttn, LocalServerStatus, Settings } from "../types";
 import { HelpHint, Toggle } from "./ui";
+
+const FLASH_ATTN_OPTIONS: LocalServerFlashAttn[] = ["auto", "on", "off"];
+const CACHE_TYPE_OPTIONS: LocalServerCacheType[] = ["f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1"];
+
+interface LocalPreset {
+  id: string;
+  label: string;
+  baseUrl?: string;
+  model?: string;
+  server: Partial<LocalServerConfig>;
+}
+
+const LOCAL_MOE_PRESETS: LocalPreset[] = [
+  {
+    id: "edama-petit-3060",
+    label: "edama-petit-0.1-31b-a3b (llama-server · RTX 3060 12GB)",
+    model: "edama-petit-0.1-31b-a3b",
+    server: {
+      contextSize: 4096,
+      gpuLayers: 99,
+      flashAttn: "on",
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q8_0",
+      nCpuMoe: 28,
+      moeCacheMib: null,
+      moeCacheFit: true,
+      reasoningOff: true,
+    },
+  },
+  {
+    id: "qwen4-35b-3060",
+    label: "Qwen4-35B-A3B (llama-server · RTX 3060 12GB · add PLE shard)",
+    model: "Qwen4-35B-A3B",
+    server: {
+      contextSize: 4096,
+      gpuLayers: 99,
+      flashAttn: "on",
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q4_0",
+      nCpuMoe: 32,
+      moeCacheMib: null,
+      moeCacheFit: true,
+      reasoningOff: true,
+    },
+  },
+  {
+    id: "gemma4-26b-3060",
+    label: "Gemma-4-26B-A4B-it (llama-server · RTX 3060 12GB)",
+    model: "gemma-4-26b-a4b-it",
+    server: {
+      contextSize: 4096,
+      gpuLayers: 99,
+      flashAttn: "on",
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q4_0",
+      nCpuMoe: 24,
+      moeCacheMib: null,
+      moeCacheFit: true,
+      reasoningOff: true,
+    },
+  },
+  {
+    id: "sync-strata-external",
+    label: "sync-strata (external loopback http://127.0.0.1:8080/v1)",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    model: "strata",
+    server: {
+      autoStart: false,
+    },
+  },
+];
+
+function normalizeServer(config: LocalServerConfig): LocalServerConfig {
+  return {
+    executablePath: config.executablePath,
+    modelPath: config.modelPath,
+    autoStart: config.autoStart,
+    contextSize: config.contextSize,
+    gpuLayers: config.gpuLayers,
+    flashAttn: config.flashAttn ?? null,
+    cacheTypeK: config.cacheTypeK ?? null,
+    cacheTypeV: config.cacheTypeV ?? null,
+    nCpuMoe: config.nCpuMoe ?? null,
+    moeCacheMib: config.moeCacheMib ?? null,
+    moeCacheFit: config.moeCacheFit ?? false,
+    extraShards: config.extraShards ?? [],
+    reasoningOff: config.reasoningOff ?? false,
+  };
+}
+
+function parseOptionalInt(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
 
 export function LocalServerSettings({ settings, onSave, recording }: { settings: Settings; onSave: (patch: Partial<Settings>) => void; recording: boolean }) {
   const { language, t } = useI18n();
-  const [draft, setDraft] = useState(settings.localServer);
+  const [draft, setDraft] = useState<LocalServerConfig>(() => normalizeServer(settings.localServer));
   const [status, setStatus] = useState<LocalServerStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  useEffect(() => setDraft(settings.localServer), [settings.localServer]);
+  useEffect(() => setDraft(normalizeServer(settings.localServer)), [settings.localServer]);
   useEffect(() => { let active = true; void getLocalServerStatus().then(value => { if (active) setStatus(value ?? null); }).catch(() => {}); return () => { active = false; }; }, []);
-  const unsaved = JSON.stringify(draft) !== JSON.stringify(settings.localServer);
+  const unsaved = JSON.stringify(draft) !== JSON.stringify(normalizeServer(settings.localServer));
   async function manage(action: "start" | "stop" | "refresh") {
     const request = ++generation.current;
     setBusy(true); setError("");
@@ -24,17 +120,76 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
     } catch (failure) { if (request === generation.current) setError(translateAppMessage(language, String(failure)) ?? String(failure)); }
     finally { if (request === generation.current) setBusy(false); }
   }
+  function applyPreset(presetId: string) {
+    const preset = LOCAL_MOE_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    const nextServer = normalizeServer({ ...draft, ...preset.server });
+    setDraft(nextServer);
+    const patch: Partial<Settings> = { localServer: nextServer };
+    if (preset.baseUrl) patch.localCorrectionBaseUrl = preset.baseUrl;
+    if (preset.model) patch.localCorrectionModel = preset.model;
+    onSave(patch);
+  }
+  const shardsText = (draft.extraShards ?? []).join("\n");
   return <section className="panel local-server">
     <div className="setting-title">
       <h3 className="subsection-title">{t("Local AI server")}</h3>
-      <HelpHint label={t("Local AI server")}>{[t("Manage an existing llama.cpp llama-server and GGUF model on this computer. No server or model is downloaded. vLLM can be used through a separately operated OpenAI-compatible endpoint; Windows-native vLLM is not supported."), t("Uses the local endpoint and model name configured above. Bind to numeric loopback HTTP with /v1. GPU layers 0 uses CPU; higher values share GPU memory with speech recognition. Stop this app's server before changing its configuration.")].join("\n\n")}</HelpHint>
+      <HelpHint label={t("Local AI server")}>{[t("Manage an existing llama.cpp llama-server and GGUF model on this computer. No server or model is downloaded. vLLM can be used through a separately operated OpenAI-compatible endpoint; Windows-native vLLM is not supported."), t("Uses the local endpoint and model name configured above. Bind to numeric loopback HTTP with /v1. GPU layers 0 uses CPU; higher values share GPU memory with speech recognition. Stop this app's server before changing its configuration."), t("To use sync-strata (Qwen4-35B-A3B or edama-petit with prefix-state caching), start it separately (sync up --api-only), keep automatic startup off, and point the local endpoint to http://127.0.0.1:8080/v1.")].join("\n\n")}</HelpHint>
     </div>
     <fieldset className="local-server-fields" disabled={busy || recording}>
       <div className="form-grid">
+        <label className="form-field wide">
+          <span>{t("MoE / runtime preset")}</span>
+          <select aria-label={t("MoE / runtime preset")} value="" onChange={event => applyPreset(event.target.value)}>
+            <option value="">{t("Apply a preset")}</option>
+            {LOCAL_MOE_PRESETS.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+          </select>
+        </label>
         <label className="form-field wide"><span>{t("Server executable path")}</span><input value={draft.executablePath} onChange={event => setDraft({ ...draft, executablePath: event.target.value })} /></label>
         <label className="form-field wide"><span>{t("GGUF model path")}</span><input value={draft.modelPath} onChange={event => setDraft({ ...draft, modelPath: event.target.value })} /></label>
         <label className="form-field"><span>{t("Context size")}</span><input type="number" min={512} max={32768} value={draft.contextSize} onChange={event => setDraft({ ...draft, contextSize: Number(event.target.value) })} /></label>
         <label className="form-field"><span>{t("GPU layers")}</span><input type="number" min={0} max={999} value={draft.gpuLayers} onChange={event => setDraft({ ...draft, gpuLayers: Number(event.target.value) })} /></label>
+        <label className="form-field">
+          <span>{t("Flash Attention")}</span>
+          <select aria-label={t("Flash Attention")} value={draft.flashAttn ?? ""} onChange={event => setDraft({ ...draft, flashAttn: (event.target.value || null) as LocalServerFlashAttn | null })}>
+            <option value="">{t("Server default")}</option>
+            {FLASH_ATTN_OPTIONS.map(mode => <option key={mode} value={mode}>{mode}</option>)}
+          </select>
+        </label>
+        <label className="form-field">
+          <span>{t("KV cache type (K)")}</span>
+          <select aria-label={t("KV cache type (K)")} value={draft.cacheTypeK ?? ""} onChange={event => setDraft({ ...draft, cacheTypeK: (event.target.value || null) as LocalServerCacheType | null })}>
+            <option value="">{t("Server default")}</option>
+            {CACHE_TYPE_OPTIONS.map(cacheType => <option key={cacheType} value={cacheType}>{cacheType}</option>)}
+          </select>
+        </label>
+        <label className="form-field">
+          <span>{t("KV cache type (V)")}</span>
+          <select aria-label={t("KV cache type (V)")} value={draft.cacheTypeV ?? ""} onChange={event => setDraft({ ...draft, cacheTypeV: (event.target.value || null) as LocalServerCacheType | null })}>
+            <option value="">{t("Server default")}</option>
+            {CACHE_TYPE_OPTIONS.map(cacheType => <option key={cacheType} value={cacheType}>{cacheType}</option>)}
+          </select>
+        </label>
+        <label className="form-field">
+          <span>{t("CPU MoE layers (-ncmoe)")}</span>
+          <input type="number" min={0} max={999} placeholder={t("Server default")} value={draft.nCpuMoe ?? ""} onChange={event => setDraft({ ...draft, nCpuMoe: parseOptionalInt(event.target.value) })} />
+        </label>
+        <label className="form-field">
+          <span>{t("MoE GPU cache (MiB)")}</span>
+          <input type="number" min={0} max={1048576} placeholder={t("Server default")} value={draft.moeCacheMib ?? ""} onChange={event => setDraft({ ...draft, moeCacheMib: parseOptionalInt(event.target.value) })} />
+        </label>
+        <label className="form-field wide">
+          <span>{t("Extra GGUF shards (Qwen4 PLE, one path per line)")}</span>
+          <textarea rows={2} value={shardsText} placeholder="C:\models\Qwen4-35B-A3B-ple-Q4_0.gguf" onChange={event => setDraft({ ...draft, extraShards: event.target.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean) })} />
+        </label>
+      </div>
+      <div className="form-toggle-row">
+        <span>{t("Auto-fit MoE GPU cache (--moe-cache-fit)")}</span>
+        <Toggle label={t("Auto-fit MoE GPU cache (--moe-cache-fit)")} checked={Boolean(draft.moeCacheFit)} onChange={moeCacheFit => setDraft({ ...draft, moeCacheFit })} />
+      </div>
+      <div className="form-toggle-row">
+        <span>{t("Disable reasoning (--reasoning off)")}</span>
+        <Toggle label={t("Disable reasoning (--reasoning off)")} checked={Boolean(draft.reasoningOff)} onChange={reasoningOff => setDraft({ ...draft, reasoningOff })} />
       </div>
       <div className="form-toggle-row">
         <span>{t("Start local server when AI is needed")}</span>
