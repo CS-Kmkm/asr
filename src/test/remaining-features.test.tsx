@@ -62,8 +62,11 @@ test("MoE server controls and RTX 3060 / sync-strata presets save cleanly", asyn
       flashAttn: "on",
       cacheTypeK: "q8_0",
       cacheTypeV: "q8_0",
+      cpuMoe: false,
       nCpuMoe: 28,
       moeCacheFit: false,
+      lazyMode: true,
+      batchSize: 512,
       reasoningOff: true,
     }),
   });
@@ -94,8 +97,11 @@ test("MoE server controls and RTX 3060 / sync-strata presets save cleanly", asyn
     localCorrectionModel: "gemma-4-26b-a4b-it",
     localServer: expect.objectContaining({
       extraShards: [],
+      cpuMoe: false,
       nCpuMoe: 20,
       moeCacheFit: false,
+      lazyMode: false,
+      batchSize: 512,
       reasoningOff: true,
     }),
   });

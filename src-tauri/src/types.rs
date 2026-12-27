@@ -337,6 +337,9 @@ pub struct LocalServerConfig {
     /// Optional ggml KV cache quantization type for V (`--cache-type-v`).
     #[serde(default)]
     pub cache_type_v: Option<String>,
+    /// Offload all MoE experts to CPU (`-cmoe`) for dynamic GPU MoE caching.
+    #[serde(default)]
+    pub cpu_moe: bool,
     /// Optional CPU MoE layer count (`-ncmoe N`) for offloading MoE experts to RAM.
     #[serde(default)]
     pub n_cpu_moe: Option<u32>,
@@ -346,6 +349,12 @@ pub struct LocalServerConfig {
     /// Auto-size the MoE GPU expert cache to fit available VRAM (`--moe-cache-fit`).
     #[serde(default)]
     pub moe_cache_fit: bool,
+    /// Enable lazy tensor loading (`-lzm on`) to avoid eager Engram/shard VRAM spikes.
+    #[serde(default)]
+    pub lazy_mode: bool,
+    /// Optional prompt/ubatch size (`-b N -ub N`, e.g. 512 on 12 GB GPUs).
+    #[serde(default)]
+    pub batch_size: Option<u32>,
     /// Optional extra GGUF shard paths (e.g. Qwen4 PLE/engram shards via `--shard`).
     #[serde(default)]
     pub extra_shards: Vec<String>,
@@ -364,9 +373,12 @@ impl Default for LocalServerConfig {
             flash_attn: None,
             cache_type_k: None,
             cache_type_v: None,
+            cpu_moe: false,
             n_cpu_moe: None,
             moe_cache_mib: None,
             moe_cache_fit: false,
+            lazy_mode: false,
+            batch_size: None,
             extra_shards: Vec::new(),
             reasoning_off: false,
         }

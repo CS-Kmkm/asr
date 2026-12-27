@@ -66,6 +66,9 @@ pub(crate) fn validate(settings: &Settings) -> Result<(), String> {
     if cfg.moe_cache_mib.is_some_and(|mib| mib > MAX_MOE_CACHE_MIB) {
         return Err("Local server MoE cache MiB setting is out of range.".into());
     }
+    if cfg.batch_size.is_some_and(|size| !(1..=8192).contains(&size)) {
+        return Err("Local server batch size must be between 1 and 8192.".into());
+    }
     for path in [&cfg.executable_path, &cfg.model_path] {
         if path.len() > 32768
             || path.chars().any(char::is_control)
@@ -136,6 +139,9 @@ pub(crate) fn build_args(settings: &Settings, host: &str, port: u16) -> Vec<Stri
         args.push("--cache-type-v".into());
         args.push(cache_v.to_owned());
     }
+    if cfg.cpu_moe {
+        args.push("-cmoe".into());
+    }
     if let Some(layers) = cfg.n_cpu_moe {
         args.push("-ncmoe".into());
         args.push(layers.to_string());
@@ -146,6 +152,16 @@ pub(crate) fn build_args(settings: &Settings, host: &str, port: u16) -> Vec<Stri
     }
     if cfg.moe_cache_fit {
         args.push("--moe-cache-fit".into());
+    }
+    if cfg.lazy_mode {
+        args.push("-lzm".into());
+        args.push("on".into());
+    }
+    if let Some(batch_size) = cfg.batch_size {
+        args.push("-b".into());
+        args.push(batch_size.to_string());
+        args.push("-ub".into());
+        args.push(batch_size.to_string());
     }
     if !cfg.extra_shards.is_empty() {
         args.push("--shard".into());
@@ -495,11 +511,35 @@ mod tests {
         assert_eq!(parsed.flash_attn, None);
         assert_eq!(parsed.cache_type_k, None);
         assert_eq!(parsed.cache_type_v, None);
+        assert!(!parsed.cpu_moe);
         assert_eq!(parsed.n_cpu_moe, None);
         assert_eq!(parsed.moe_cache_mib, None);
         assert!(!parsed.moe_cache_fit);
+        assert!(!parsed.lazy_mode);
+        assert_eq!(parsed.batch_size, None);
         assert!(parsed.extra_shards.is_empty());
         assert!(!parsed.reasoning_off);
+    }
+
+    #[test]
+    fn rtx_3060_zero_oom_flags_are_validated_and_emitted() {
+        let mut settings = Settings::default();
+        settings.local_server.cpu_moe = true;
+        settings.local_server.moe_cache_mib = Some(6144);
+        settings.local_server.lazy_mode = true;
+        settings.local_server.batch_size = Some(512);
+        assert!(validate(&settings).is_ok());
+
+        let args = build_args(&settings, "127.0.0.1", 8080);
+        assert!(args.contains(&"-cmoe".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["-lzm", "on"]));
+        assert!(args.windows(2).any(|w| w == ["-b", "512"]));
+        assert!(args.windows(2).any(|w| w == ["-ub", "512"]));
+
+        settings.local_server.batch_size = Some(0);
+        assert!(validate(&settings).is_err());
+        settings.local_server.batch_size = Some(8193);
+        assert!(validate(&settings).is_err());
     }
 
     #[tokio::test]

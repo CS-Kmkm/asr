@@ -134,9 +134,12 @@ export interface LocalServerConfig {
   flashAttn?: LocalServerFlashAttn | null;
   cacheTypeK?: LocalServerCacheType | null;
   cacheTypeV?: LocalServerCacheType | null;
+  cpuMoe?: boolean;
   nCpuMoe?: number | null;
   moeCacheMib?: number | null;
   moeCacheFit?: boolean;
+  lazyMode?: boolean;
+  batchSize?: number | null;
   extraShards?: string[];
   reasoningOff?: boolean;
 }

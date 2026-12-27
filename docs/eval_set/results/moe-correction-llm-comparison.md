@@ -19,7 +19,7 @@
   - **`Gemma-4-26B-A4B-it (UD-Q4_K_M)`**: `sync-strata-engine` は `gemma4` アーキテクチャ非対応（対応ファミリー: `qwen4exp`, `qwen35moe`, `nemotron_h_moe`, `hy4`, `inkling2`）。
   - したがって、3 モデル横断比較は `llama-server.exe`（build 13598）上で実施し、さらに `edama-petit-0.1-31b-a3b (Q4_0)` については `sync-strata` vs `llama-server` のランタイム比較を併記する。
 - **評価データセット・採点経路**:
-  - データセット: [correction-offline-v1.json](../correction/correction-offline-v1.json)（36 ケース: `ja` 26 件 / `en` 6 件 / `mixed` 4 件、SHA-256: `e3528279248a89f0c205218a9190025a3497461d7ad323f3dc211b7e02607119`）
+  - データセット: [correction-offline-v1.json](../correction/correction-offline-v1.json)（36 ケース: `ja` 26 件 / `en` 6 件 / `mixed` 4 件、SHA-256: `6d2150146b12378af905fefbcaa26ff91b1cc7f3422c26b9c469821c38e31366`）
   - 実行経路: アプリ本体の補正パス（`src-tauri/examples/correction_eval.rs` — 実装と同一のプロンプト・SSE トランスポート・タイムアウト・meaning guard）を [scripts/bench_moe_correction.py](../../../scripts/bench_moe_correction.py) の透過プロキシ経由で駆動し、[scripts/eval_correction.py](../../../scripts/eval_correction.py) の決定論的ルールで採点。
   - ウォームアップ後に全 36 ケースを計測。VRAM は `nvidia-smi`（250 ms 間隔）、サーバー RSS は Win32 `GetProcessMemoryInfo`（PeakWorkingSetSize）で記録。
 

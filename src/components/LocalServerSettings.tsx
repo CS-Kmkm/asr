@@ -26,9 +26,12 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       flashAttn: "on",
       cacheTypeK: "q8_0",
       cacheTypeV: "q8_0",
+      cpuMoe: true,
       nCpuMoe: null,
       moeCacheMib: 6144,
       moeCacheFit: false,
+      lazyMode: false,
+      batchSize: 512,
       extraShards: [],
       reasoningOff: true,
     },
@@ -43,9 +46,12 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       flashAttn: "on",
       cacheTypeK: "q8_0",
       cacheTypeV: "q8_0",
+      cpuMoe: false,
       nCpuMoe: 28,
       moeCacheMib: null,
       moeCacheFit: false,
+      lazyMode: true,
+      batchSize: 512,
       reasoningOff: true,
     },
   },
@@ -59,9 +65,12 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       flashAttn: "on",
       cacheTypeK: "q8_0",
       cacheTypeV: "q8_0",
+      cpuMoe: false,
       nCpuMoe: 20,
       moeCacheMib: null,
       moeCacheFit: false,
+      lazyMode: false,
+      batchSize: 512,
       extraShards: [],
       reasoningOff: true,
     },
@@ -73,6 +82,9 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
     model: "strata",
     server: {
       autoStart: false,
+      cpuMoe: false,
+      lazyMode: false,
+      batchSize: null,
       extraShards: [],
     },
   },
@@ -88,9 +100,12 @@ function normalizeServer(config: LocalServerConfig): LocalServerConfig {
     flashAttn: config.flashAttn ?? null,
     cacheTypeK: config.cacheTypeK ?? null,
     cacheTypeV: config.cacheTypeV ?? null,
+    cpuMoe: config.cpuMoe ?? false,
     nCpuMoe: config.nCpuMoe ?? null,
     moeCacheMib: config.moeCacheMib ?? null,
     moeCacheFit: config.moeCacheFit ?? false,
+    lazyMode: config.lazyMode ?? false,
+    batchSize: config.batchSize ?? null,
     extraShards: config.extraShards ?? [],
     reasoningOff: config.reasoningOff ?? false,
   };
@@ -136,7 +151,12 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
   function applyPreset(presetId: string) {
     const preset = LOCAL_MOE_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
-    const nextServer = normalizeServer({ ...normalizeServer(settings.localServer), ...preset.server });
+    const nextServer = normalizeServer({
+      ...normalizeServer(settings.localServer),
+      executablePath: draft.executablePath,
+      modelPath: draft.modelPath,
+      ...preset.server,
+    });
     setDraft(nextServer);
     setShardsText((nextServer.extraShards ?? []).join("\n"));
     const patch: Partial<Settings> = { localServer: nextServer };

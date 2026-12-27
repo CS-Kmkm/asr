@@ -22,6 +22,7 @@ import os
 import statistics
 import subprocess
 import sys
+import shutil
 import tempfile
 import threading
 import time
@@ -34,7 +35,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = ROOT / "docs" / "eval_set" / "correction" / "correction-offline-v1.json"
-DEFAULT_LLAMA_SERVER = Path(r"C:\Users\Koshi\tools\llama-b13598\bin\llama-server.exe")
+DEFAULT_LLAMA_SERVER = Path(shutil.which("llama-server") or "llama-server")
 
 
 # ---------------------------------------------------------------------------
