@@ -78,6 +78,14 @@ export interface Settings {
   modelQuantization: ModelQuantization;
   asrBackend: AsrBackend;
   asrDevice: "auto" | "cpu" | "cuda" | null;
+  /** Enables custom vocabulary keyword boosting from user-registered dictionary entries on Haas models (speech.cpp). */
+  speechCppCustomVocabBoost: boolean;
+  /** speech.cpp Haas-ja-v1.5 transcript mode: "verbatim" (default) or "intended". */
+  speechCppTranscriptMode: SpeechCppTranscriptMode;
+  /** Optional speech.cpp Haas-ja-v1.5 streaming chunk size in ms (80..=160). */
+  speechCppChunkSizeMs: number | null;
+  /** Optional Focus Mode voiceprint (.gguf) or reference recording (.wav) path for speech.cpp Haas-ja-v1.5. */
+  speechCppFocusVoicePath: string | null;
   apiBaseUrl: string;
   apiKeyEnvVar: string;
   textCorrectionEnabled: boolean;
@@ -115,7 +123,26 @@ export interface Settings {
   learnedStyleRules: LearnedStyleRule[];
   localServer: LocalServerConfig;
 }
-export interface LocalServerConfig { executablePath: string; modelPath: string; autoStart: boolean; contextSize: number; gpuLayers: number; }
+export type LocalServerFlashAttn = "auto" | "on" | "off";
+export type LocalServerCacheType = "f16" | "bf16" | "q8_0" | "q4_0" | "q4_1" | "q5_0" | "q5_1";
+export interface LocalServerConfig {
+  executablePath: string;
+  modelPath: string;
+  autoStart: boolean;
+  contextSize: number;
+  gpuLayers: number;
+  flashAttn?: LocalServerFlashAttn | null;
+  cacheTypeK?: LocalServerCacheType | null;
+  cacheTypeV?: LocalServerCacheType | null;
+  cpuMoe?: boolean;
+  nCpuMoe?: number | null;
+  moeCacheMib?: number | null;
+  moeCacheFit?: boolean;
+  lazyMode?: boolean;
+  batchSize?: number | null;
+  extraShards?: string[];
+  reasoningOff?: boolean;
+}
 export interface LocalServerStatus { state: "stopped" | "starting" | "ready"; pid: number | null; readyMs: number | null; }
 export type StylePreference = "formal" | "casual" | "bullets" | "paragraphs";
 export interface LearnedStyleRule { preference: StylePreference; scope: string; modes: DictionaryMode[]; }
@@ -165,6 +192,7 @@ export type HistoryTextAction = { kind: "correct"; profile: string | null } | { 
 export type HistoryFilter = "all" | "dictate" | "translate" | "edit" | "ask";
 
 export type AsrBackend = "vibevoice" | "faster-whisper" | "openai-compatible" | "speech-cpp" | "sherpa-onnx" | "transformers-asr";
+export type SpeechCppTranscriptMode = "verbatim" | "intended";
 export type ModelQuantization = "4bit" | "8bit" | "bf16";
 export type NoiseSuppression = "off" | "low" | "medium" | "high";
 export type CorrectionProvider = "openai" | "gemini" | "local";
