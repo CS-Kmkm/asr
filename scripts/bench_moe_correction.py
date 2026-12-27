@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -102,8 +103,13 @@ def query_gpu_vram_mib() -> tuple[int | None, int | None, int | None]:
 
 
 class ResourceMonitor:
-    def __init__(self, pid: int, interval_s: float = 0.25) -> None:
-        self.pid = pid
+    def __init__(self, pids: int | list[int] | None, interval_s: float = 0.25) -> None:
+        if pids is None:
+            self.pids: list[int] = []
+        elif isinstance(pids, int):
+            self.pids = [pids]
+        else:
+            self.pids = [p for p in pids if p > 0]
         self.interval_s = interval_s
         self.samples: list[dict[str, Any]] = []
         self._stop = threading.Event()
@@ -119,15 +125,25 @@ class ResourceMonitor:
     def _run(self) -> None:
         while not self._stop.is_set():
             vram_used, vram_total, gpu_util = query_gpu_vram_mib()
-            rss_cur, rss_peak = get_process_rss_mib(self.pid)
+            rss_cur_sum = 0.0
+            rss_peak_sum = 0.0
+            got_rss = False
+            for pid in self.pids:
+                rc, rp = get_process_rss_mib(pid)
+                if rc is not None:
+                    rss_cur_sum += rc
+                    got_rss = True
+                if rp is not None:
+                    rss_peak_sum += rp
+                    got_rss = True
             self.samples.append(
                 {
                     "ts": time.time(),
                     "vram_used_mib": vram_used,
                     "vram_total_mib": vram_total,
                     "gpu_util_pct": gpu_util,
-                    "rss_mib": round(rss_cur, 2) if rss_cur is not None else None,
-                    "peak_rss_mib": round(rss_peak, 2) if rss_peak is not None else None,
+                    "rss_mib": round(rss_cur_sum, 2) if got_rss else None,
+                    "peak_rss_mib": round(rss_peak_sum, 2) if got_rss else None,
                 }
             )
             self._stop.wait(self.interval_s)
@@ -142,12 +158,22 @@ class ProxyMetrics:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.records: list[dict[str, Any]] = []
+        self.system_prompts: list[str] = []
         self.active = False
 
     def reset(self, active: bool = True) -> None:
         with self._lock:
             self.records = []
             self.active = active
+
+    def record_system_prompt(self, text: str) -> None:
+        with self._lock:
+            if text and text not in self.system_prompts:
+                self.system_prompts.append(text)
+
+    def get_system_prompts(self) -> list[str]:
+        with self._lock:
+            return list(self.system_prompts)
 
     def add(self, rec: dict[str, Any]) -> None:
         with self._lock:
@@ -159,7 +185,12 @@ class ProxyMetrics:
             return list(self.records)
 
 
-def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics) -> http.server.ThreadingHTTPServer:
+def make_proxy_server(
+    listen_port: int,
+    target_port: int,
+    metrics: ProxyMetrics,
+    target_host: str = "127.0.0.1",
+) -> http.server.ThreadingHTTPServer:
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -167,7 +198,7 @@ def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics)
             return
 
         def do_GET(self) -> None:
-            conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=120)
+            conn = http.client.HTTPConnection(target_host, target_port, timeout=120)
             try:
                 conn.request("GET", self.path)
                 resp = conn.getresponse()
@@ -187,14 +218,25 @@ def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics)
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length > 0 else b""
+            if self.path.endswith("/chat/completions") and raw_body:
+                try:
+                    req_obj = json.loads(raw_body.decode("utf-8", errors="replace"))
+                    msgs = req_obj.get("messages") if isinstance(req_obj, dict) else None
+                    if isinstance(msgs, list) and msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
+                        content = msgs[0].get("content")
+                        if isinstance(content, str):
+                            metrics.record_system_prompt(content)
+                except Exception:
+                    pass
             t0 = time.perf_counter()
             ttft_ms: float | None = None
             timings: dict[str, Any] | None = None
             usage: dict[str, Any] | None = None
+            prefix_state: dict[str, Any] | None = None
             content_chars = 0
             status_code = 0
 
-            conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=300)
+            conn = http.client.HTTPConnection(target_host, target_port, timeout=300)
             try:
                 fwd_headers = {
                     "Content-Type": self.headers.get("Content-Type", "application/json"),
@@ -234,6 +276,8 @@ def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics)
                                             timings = obj["timings"]
                                         if "usage" in obj and isinstance(obj["usage"], dict):
                                             usage = obj["usage"]
+                                        if "prefix_state" in obj and isinstance(obj["prefix_state"], dict):
+                                            prefix_state = obj["prefix_state"]
                                         choices = obj.get("choices") or []
                                         if choices and isinstance(choices[0], dict):
                                             delta = choices[0].get("delta") or {}
@@ -255,6 +299,7 @@ def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics)
                         if isinstance(obj, dict):
                             timings = obj.get("timings")
                             usage = obj.get("usage")
+                            prefix_state = obj.get("prefix_state")
                     except Exception:
                         pass
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, http.client.HTTPException, OSError):
@@ -263,17 +308,18 @@ def make_proxy_server(listen_port: int, target_port: int, metrics: ProxyMetrics)
                 conn.close()
 
             wall_ms = (time.perf_counter() - t0) * 1000.0
-            metrics.add(
-                {
-                    "path": self.path,
-                    "status": status_code,
-                    "wall_ms": round(wall_ms, 2),
-                    "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
-                    "content_chars": content_chars,
-                    "timings": timings,
-                    "usage": usage,
-                }
-            )
+            rec: dict[str, Any] = {
+                "path": self.path,
+                "status": status_code,
+                "wall_ms": round(wall_ms, 2),
+                "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
+                "content_chars": content_chars,
+                "timings": timings,
+                "usage": usage,
+            }
+            if prefix_state is not None:
+                rec["prefix_state"] = prefix_state
+            metrics.add(rec)
 
     return http.server.ThreadingHTTPServer(("127.0.0.1", listen_port), Handler)
 
@@ -339,7 +385,30 @@ def run_correction_eval(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark a local GGUF MoE model on correction-offline-v1.")
     parser.add_argument("--name", required=True, help="Model label / alias")
-    parser.add_argument("--model", type=Path, required=True, help="Path to GGUF model file")
+    parser.add_argument("--model", type=Path, default=None, help="Path to GGUF model file (required unless --external-url)")
+    parser.add_argument(
+        "--external-url",
+        default=None,
+        help="Already-running OpenAI-compatible server base URL (e.g. http://127.0.0.1:8086 for sync-strata); skips launching llama-server",
+    )
+    parser.add_argument(
+        "--monitor-pid",
+        type=int,
+        action="append",
+        default=[],
+        help="Process PID(s) to monitor RSS for when using --external-url (repeatable)",
+    )
+    parser.add_argument(
+        "--baseline-vram-mib",
+        type=int,
+        default=None,
+        help="Override pre-server baseline GPU VRAM in MiB (useful with --external-url)",
+    )
+    parser.add_argument(
+        "--prewarm-prefix-states",
+        action="store_true",
+        help="Register system prompts seen during warmup via POST /v1/prefix_states (sync-strata Nemotron-H)",
+    )
     parser.add_argument("--llama-server", type=Path, default=DEFAULT_LLAMA_SERVER)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--eval-exe", type=Path, default=ROOT / "src-tauri" / "target" / "debug" / "examples" / "correction_eval.exe")
@@ -352,50 +421,70 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke-only", action="store_true", help="Only run 2 smoke-test cases instead of full 36")
     args = parser.parse_args(argv)
 
+    if not args.external_url and args.model is None:
+        parser.error("--model is required unless --external-url is set")
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     dataset_data = json.loads(args.dataset.read_text(encoding="utf-8"))
     all_case_ids = [c["id"] for c in dataset_data["cases"]]
 
     baseline_vram, total_vram, _ = query_gpu_vram_mib()
+    if args.baseline_vram_mib is not None:
+        baseline_vram = args.baseline_vram_mib
 
-    server_cmd = [
-        str(args.llama_server),
-        "-m",
-        str(args.model),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(args.port),
-        "-c",
-        str(args.ctx_size),
-        "-fa",
-        "on",
-        "-ctk",
-        "q8_0",
-        "-ctv",
-        "q8_0",
-        "--reasoning",
-        "off",
-        "--alias",
-        args.name,
-        *args.extra_arg,
-    ]
-    log_path = args.out_dir / "llama-server.log"
-    print(f"[{args.name}] starting llama-server: {' '.join(server_cmd)}", flush=True)
+    target_host = "127.0.0.1"
+    target_port = args.port
+    server_cmd: list[str] = []
+    proc: subprocess.Popen[bytes] | None = None
+    log_fh = None
+
+    if args.external_url:
+        parsed = urllib.parse.urlparse(args.external_url)
+        target_host = parsed.hostname or "127.0.0.1"
+        target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        print(f"[{args.name}] using external server at http://{target_host}:{target_port}", flush=True)
+    else:
+        server_cmd = [
+            str(args.llama_server),
+            "-m",
+            str(args.model),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(args.port),
+            "-c",
+            str(args.ctx_size),
+            "-fa",
+            "on",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
+            "--reasoning",
+            "off",
+            "--alias",
+            args.name,
+            *args.extra_arg,
+        ]
+        log_path = args.out_dir / "llama-server.log"
+        print(f"[{args.name}] starting llama-server: {' '.join(server_cmd)}", flush=True)
+        log_fh = log_path.open("wb")
+        proc = subprocess.Popen(server_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
 
     metrics = ProxyMetrics()
-    proxy = make_proxy_server(args.proxy_port, args.port, metrics)
+    proxy = make_proxy_server(args.proxy_port, target_port, metrics, target_host=target_host)
     proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
     proxy_thread.start()
 
-    log_fh = log_path.open("wb")
-    proc = subprocess.Popen(server_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
     monitor: ResourceMonitor | None = None
     try:
-        load_ms = wait_for_health(args.port, proc)
-        print(f"[{args.name}] server healthy in {load_ms:.1f} ms (pid={proc.pid})", flush=True)
-
-        monitor = ResourceMonitor(proc.pid, interval_s=0.25)
+        if proc is not None:
+            load_ms = wait_for_health(args.port, proc)
+            print(f"[{args.name}] server healthy in {load_ms:.1f} ms (pid={proc.pid})", flush=True)
+            monitor = ResourceMonitor([proc.pid], interval_s=0.25)
+        else:
+            load_ms = 0.0
+            monitor = ResourceMonitor(args.monitor_pid, interval_s=0.25)
         monitor.start()
 
         settings_path = args.out_dir / "settings.json"
@@ -415,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Direct page-fault / kernel warmup with generous timeout (avoids cold SSD faults hitting app deadline)
         metrics.reset(active=False)
-        print(f"[{args.name}] direct model warmup (60s timeout)...", flush=True)
+        print(f"[{args.name}] direct model warmup (120s timeout)...", flush=True)
         try:
             warm_body = json.dumps(
                 {
@@ -431,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
                 }
             ).encode("utf-8")
             wreq = urllib.request.Request(
-                f"http://127.0.0.1:{args.port}/v1/chat/completions",
+                f"http://{target_host}:{target_port}/v1/chat/completions",
                 data=warm_body,
                 headers={"Content-Type": "application/json"},
             )
@@ -448,11 +537,46 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{args.name}] direct warmup warning: {e}", flush=True)
 
         # Warmup via app correction_eval
-        warmup_ids = all_case_ids[: max(1, args.warmup_cases)]
+        warmup_ids = list(all_case_ids[: max(1, args.warmup_cases)])
+        if args.prewarm_prefix_states:
+            seen_modes: set[str] = set()
+            for c in dataset_data["cases"]:
+                mode = str(c.get("correction_mode") or "")
+                if mode and mode not in seen_modes:
+                    seen_modes.add(mode)
+                    if c["id"] not in warmup_ids:
+                        warmup_ids.append(c["id"])
         warmup_out = args.out_dir / "warmup.jsonl"
         metrics.reset(active=False)
         print(f"[{args.name}] warmup ({len(warmup_ids)} cases)...", flush=True)
         run_correction_eval(args.eval_exe, args.dataset, settings_path, warmup_out, cases=warmup_ids)
+
+        prefix_states_registered: list[dict[str, Any]] = []
+        if args.prewarm_prefix_states:
+            sys_prompts = metrics.get_system_prompts()
+            print(f"[{args.name}] prewarming {len(sys_prompts)} prefix state(s) via /v1/prefix_states...", flush=True)
+            for idx, sp in enumerate(sys_prompts):
+                ps_body = json.dumps(
+                    {
+                        "messages": [{"role": "system", "content": sp}],
+                        "chat_template_kwargs": {"enable_thinking": False},
+                        "ttl_ms": 600000,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                ps_req = urllib.request.Request(
+                    f"http://{target_host}:{target_port}/v1/prefix_states",
+                    data=ps_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(ps_req, timeout=120) as ps_resp:
+                    ps_obj = json.loads(ps_resp.read().decode("utf-8", errors="replace"))
+                    prefix_states_registered.append(ps_obj)
+                    print(
+                        f"[{args.name}] prefix_state[{idx}] registered: id={ps_obj.get('state_id')} "
+                        f"tokens={ps_obj.get('prefix_tokens')} status={ps_obj.get('status')}",
+                        flush=True,
+                    )
 
         # Timed evaluation
         run_ids = all_case_ids[:2] if args.smoke_only else None
@@ -513,10 +637,20 @@ def main(argv: list[str] | None = None) -> int:
         peak_vram = max(vram_vals) if vram_vals else None
         peak_rss = round(max(rss_vals), 2) if rss_vals else None
 
+        prefix_state_results = Counter(
+            r["prefix_state"].get("result")
+            for r in req_records
+            if isinstance(r.get("prefix_state"), dict) and r["prefix_state"].get("result")
+        )
+
         bench_summary = {
             "name": args.name,
-            "model_path": str(args.model),
+            "model_path": str(args.model) if args.model is not None else None,
+            "external_url": args.external_url,
             "server_cmd": server_cmd,
+            "prewarm_prefix_states": args.prewarm_prefix_states,
+            "prefix_states_registered": prefix_states_registered,
+            "prefix_state_results": dict(prefix_state_results),
             "smoke_only": args.smoke_only,
             "load_ms": round(load_ms, 2),
             "eval_wall_s": round(eval_wall_s, 2),
@@ -575,15 +709,17 @@ def main(argv: list[str] | None = None) -> int:
             monitor.stop()
         proxy.shutdown()
         proxy.server_close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        log_fh.close()
-        print(f"[{args.name}] llama-server stopped cleanly.", flush=True)
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            if log_fh is not None:
+                log_fh.close()
+            print(f"[{args.name}] llama-server stopped cleanly.", flush=True)
 
 
 if __name__ == "__main__":

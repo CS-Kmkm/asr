@@ -10,9 +10,14 @@
   - 共通フラグ: `-c 4096 -fa on -ctk q8_0 -ctv q8_0 --reasoning off`
   - 思考モード無効化: サーバー側 `--reasoning off` ＋ アプリ側リクエスト `chat_template_kwargs: {"enable_thinking": false}`、`temperature: 0`、`stream: true`
   - モデルごとの OOM 回避・オフロード設定は下表の通り（1 モデル終了ごとにサーバーを停止し、VRAM 競合なしで計測）。
-- **`sync-strata` ランタイム確認結果**:
-  - `C:\Users\Koshi\sync-strata` および `C:\Users\Koshi\sync-strata-engine` を確認したところ、`C:\Users\Koshi\sync-strata-engine\engine\build\nh-sm86\strata.exe` は存在するが、コマンド体系は `strata generate --pack DIR --tokens "..."` のみであり、OpenAI 互換 HTTP サーバー（`serve` サブコマンド）は実装・ビルドされていない（`strata.exe serve --help` は `unknown argument: serve`）。
-  - そのため本比較では、全 3 モデルを同一ランタイム（`llama-server.exe` build 13598）上で公平に計測した。
+- **`sync-strata` ランタイム確認結果（更新: 2026-12-27）**:
+  - `C:\Users\Koshi\sync-strata-engine`（commit `09bec4023` / `2509b6019`）において、OpenAI 互換 HTTP サーバーは `terminal/serve/server.py`（`--engine strata --config <json>`）として提供されており、バックエンドのエンジンバイナリを stdin/stdout の `--serve` プロトコルで常駐駆動する構成である。
+  - **`edama-petit-0.1-31b-a3b (Q4_0)`**: `engine\build\nh-sm86\strata-nemotron.exe --serve`（`arch: "nemotron_h_moe"`、日本語補正用ルートプロファイル `docs/nemotron-h/profiles/edama-petit-ja-correction.nhprof`、`think_ban: true`、`--vram-budget 8.0 --host-cap 9.5 --cpu-threads 6 --prefix-state-max 4`）でライブ実測を実施した。現行アプリ（`/v1/prefix_states` 未登録・コールドプレフィル）と、`/v1/prefix_states` 事前登録（`conservative` 561 tok / `intent_aware` 695 tok、`server.py` の `longest()` 自動マッチで 36/36 ヒット）の 2 条件で計測。
+  - **`Qwen4-35B-A3B (UD-IQ4_XS)`**: 以下の 2 つのエンジン制約によりローカルビルド済み `strata.exe` では実行不可（詳細・実測 stderr は後述）：
+    1. **コンパイル済みジオメトリ不一致**: ローカルの `engine\build\nh-sm86\strata.exe`（`strata 0.1.70`）は `STRATA_GEOMETRY=flash_next`（`CMakeCache.txt:797`）でビルドされており、`Qwen4-35B-A3B` 用の専用 shape エンジン（`-DSTRATA_GEOMETRY=q4_lite` / `strata-q4-lite`、`include/strata/core/geometries/q4_lite.hpp`）が未ビルド。
+    2. **`--pack` ディレクトリ要件**: `strata.exe` は未加工の Unsloth 2 分割 GGUF シャード単体では起動できず、Strata のセットアップ／パッカーが生成する各層マニフェスト `native_experts.txt` を含む `--pack` ディレクトリが必須。
+  - **`Gemma-4-26B-A4B-it (UD-Q4_K_M)`**: `sync-strata-engine` は `gemma4` アーキテクチャ非対応（対応ファミリー: `qwen4exp`, `qwen35moe`, `nemotron_h_moe`, `hy4`, `inkling2`）。
+  - したがって、3 モデル横断比較は `llama-server.exe`（build 13598）上で実施し、さらに `edama-petit-0.1-31b-a3b (Q4_0)` については `sync-strata` vs `llama-server` のランタイム比較を併記する。
 - **評価データセット・採点経路**:
   - データセット: [correction-offline-v1.json](../correction/correction-offline-v1.json)（36 ケース: `ja` 26 件 / `en` 6 件 / `mixed` 4 件、SHA-256: `e3528279248a89f0c205218a9190025a3497461d7ad323f3dc211b7e02607119`）
   - 実行経路: アプリ本体の補正パス（`src-tauri/examples/correction_eval.rs` — 実装と同一のプロンプト・SSE トランスポート・タイムアウト・meaning guard）を [scripts/bench_moe_correction.py](../../../scripts/bench_moe_correction.py) の透過プロキシ経由で駆動し、[scripts/eval_correction.py](../../../scripts/eval_correction.py) の決定論的ルールで採点。
@@ -59,6 +64,33 @@
 | **Peak サーバー RSS** | — | 18,036 MiB | 19,047 MiB | **16,411 MiB** |
 | サーバー起動→`/health` 時間 | — | **6,173 ms** | 10,633 ms | 8,765 ms |
 
+## `sync-strata` vs `llama-server` 比較（`edama-petit-0.1-31b-a3b (Q4_0)` 実機）
+
+`edama-petit-0.1-31b-a3b (Q4_0)` を同一データセット（36 ケース）・同一アプリ経路（`correction_eval.exe`）で `llama-server` と `sync-strata`（`strata-nemotron.exe --serve` + `terminal/serve/server.py`）の 2 条件で計測した結果は以下の通り。
+
+| 指標 | `llama-server`（build 13598, KV cache 温） | `sync-strata`（コールドプレフィル、現行アプリ） | `sync-strata`（`/v1/prefix_states` 温） |
+|---|---:|---:|---:|
+| **総合パス率** | 29 / 36 (80.6%) | **31 / 36 (86.1%)** | **31 / 36 (86.1%)** |
+| ↳ 日本語 / 英語 / 混在 | 20/26, 6/6, 3/4 | **21/26, 6/6, 4/4** | **21/26, 6/6, 4/4** |
+| **フォールバック率（非採用）** | 15 / 36 (41.7%) | **13 / 36 (36.1%)** | **13 / 36 (36.1%)** |
+| ↳ Guard 却下 / 捕捉 / 誤却下 | 7 / 7 / 0 | 7 / 7 / 0 | 7 / 7 / 0 |
+| **自己訂正解消 (`self_correction_resolved`)** | 6 / 8 | **8 / 8** | **8 / 8** |
+| **Prefix State ヒット率** | — (KV cache 自動再利用) | 0 / 36 (未登録) | **36 / 36 (100%)** |
+| 評価プロンプトトークン総数 | — | 23,308 tok | **1,236 tok (-94.7%)** |
+| **Warm wall p50** | 767.88 ms | 2,251.05 ms | **457.29 ms**（`llama-server` 比 **1.68× 高速**） |
+| **Warm wall p95** | 2,360.01 ms | 3,758.28 ms | **1,318.91 ms**（**1.79× 高速**） |
+| **Warm wall mean** | 1,034.67 ms | 2,490.62 ms | **577.31 ms**（**1.79× 高速**） |
+| **TTFT p50** | 594.41 ms | 1,877.55 ms | **230.09 ms**（**2.58× 高速** / コールド比 **8.16×**） |
+| **生成スループット（加重平均）** | 43.59 tok/s | **48.28 tok/s** | **48.46 tok/s**（**+11.2%**） |
+| **36 ケース総実行時間** | 37.35 s | 89.78 s | **20.87 s**（**1.79× 短縮**） |
+| **Peak GPU VRAM（デバイス全体 / Δ）** | 9,705 MiB (+8,314) | **9,349 MiB (+7,847)** | **9,393 MiB (+7,892)** |
+| **Peak サーバー RSS（server + engine 合算）** | 18,036 MiB | **10,356 MiB** | **10,406 MiB**（**-42.3% / -7.45 GiB**） |
+| サーバー起動→Ready 時間 | **6,173 ms** | 16,975 ms | 11,815 ms |
+
+> **`sync-strata` における他 2 モデルの実行可否**:
+> - **`Qwen4-35B-A3B (UD-IQ4_XS)`**: 実行不可（未実測）。ローカルの `strata.exe`（`STRATA_GEOMETRY=flash_next`）に対して Unsloth 2 分割 GGUF を直接渡すと、`--pack` 未指定時は `strata generate: pack/full has no native_experts.txt, so it is read as the canonical Q2_0 pack, whose CPU kernel needs AVX-512` / `missing AVX512F AVX512BW AVX512VL AVX512-VNNI AVX512-VBMI`（exit code `1`）、空の `native_experts.txt` を置いた仮 `--pack` 指定時は `strata generate: native_experts.txt: layer 0 is missing or not contiguous`（exit code `1`）で終了する。実稼働させるには `STRATA_GEOMETRY=q4_lite` 向け `strata-q4-lite` バイナリおよびパッカー生成の `--pack` が必要。
+> - **`Gemma-4-26B-A4B-it (UD-Q4_K_M)`**: `sync-strata-engine` 非対応アーキテクチャ（`gemma4` 未実装）。
+
 ## カテゴリ別パス率
 
 | カテゴリ | 件数 | `identity` | `edama-petit-0.1` | `Qwen4-35B-A3B` | `Gemma-4-26B-A4B-it` |
@@ -84,9 +116,10 @@
    - **31 / 36（86.1%）**、フォールバック 3 件（8.3%）、Guard 却下 0 件。出力の日本語品質は非常に自然で、平均編集率も最小（0.0571）。
    - 5 件の失敗のうち 3 件（`ja-filler-numbers-01`、`ja-self-correction-time-01`、`ja-self-correction-place-01`）は、`conservative` / `intent_aware` それぞれの初回プロンプト（約 570 トークン）のプレフィルがアプリ締切を超過したことによる `ai_invalid_response`。プロンプトキャッシュが温まった後の 33 件は全件採用され、warm p50 は 1.82 秒と Gemma-4 より高速だった。残り 2 件の失敗（`ja-negation-unrelated-repair-02`、`mixed-self-correction-01`）は自己訂正を保守的に残したケース。
    - 2 分割 GGUF（計 32.04 GB: 本体 20.52 GB + Engram 11.52 GB）と `-lzm on` が必要で、Peak RSS も 19.0 GiB と最も大きい。
-3. **`edama-petit-0.1-31b-a3b (Q4_0)` — 最速・最小 VRAM だが指示追従が不安定**
-   - 速度は圧倒的に最速（**warm p50 768 ms、p95 2.36 秒、43.59 tok/s**）、Peak VRAM も最小（9,705 MiB）。
-   - しかし初期チェックポイント（0.1）ゆえに日本語補正の指示追従が不安定で、フォールバック率 **41.7%（15/36）**。具体的には日本語文の英語翻訳（`ja-filler-numbers-01`、`ja-url-01`、`ja-long-memo-01`）、英単語混入（`participantsは6人です`、`budgetは3,000万円で`）、先頭への不要な数字付与（`1本番には送らないで...`）、`mixed-email-tone-01` での `<tool_call>` 生出力が発生した。アプリの meaning guard が 7 件の不良候補を誤却下ゼロで捕捉したため事実欠落・否定反転は 0 件に抑えられたが、実運用には信頼性が不足する。
+3. **`edama-petit-0.1-31b-a3b (Q4_0)` — 最速・最小メモリだが指示追従が不安定（`sync-strata` でランタイム性能は大幅向上）**
+   - **`sync-strata`（`strata-nemotron.exe`）＋ `/v1/prefix_states` 温**では **warm p50 457 ms、p95 1.32 秒、TTFT p50 230 ms、48.46 tok/s、Peak VRAM 9,393 MiB、Peak RSS 10.2 GiB** と、同じ GGUF を動かす `llama-server` 比で **p50 1.68× 高速・TTFT 2.58× 高速・RSS -7.45 GiB（-42.3%）** を達成した。さらにパス率も `llama-server` の 29/36 (80.6%) から **31/36 (86.1%)**（自己訂正 8/8、混在 4/4）へ改善した（`think_ban: true` ＋ StarCoder 前処理・ルートプロファイル構成）。
+   - 一方で `/v1/prefix_states` を事前登録しないコールド状態では、毎リクエスト約 585–778 トークンのシステムプロンプトを再プレフィルするため warm p50 が 2.25 秒まで悪化する。実運用で `sync-strata` の速度優位を引き出すには、アプリ側からの `/v1/prefix_states` 連携（Issue #132）が必須であることが実測で確認できた。
+   - ただしモデル自体は初期チェックポイント（0.1）ゆえに日本語補正の指示追従が不安定で、フォールバック率は `sync-strata` でも **36.1%（13/36）**（`llama-server` は 41.7%、15/36）と高い。アプリの meaning guard が 7 件の不良候補を誤却下ゼロで捕捉したため事実欠落・否定反転は 0 件に抑えられたが、現時点のモデル品質としては Gemma-4 に大きく譲る。
 
 ## 根拠ファイル
 
@@ -97,6 +130,8 @@
   - `edama-petit-0.1-31b-a3b-Q4_0/{benchmark.json,score.json,outputs.jsonl,llama-server.log}`
   - `qwen4-35b-a3b-ud-iq4-xs/{benchmark.json,score.json,outputs.jsonl,llama-server.log}`
   - `gemma-4-26b-a4b-it-ud-q4-k-m/{benchmark.json,score.json,outputs.jsonl,llama-server.log}`
+  - `sync-strata-edama-petit-0.1-31b-a3b-Q4_0/{benchmark.json,score.json,outputs.jsonl,sync-strata-server.log,strata-edama-petit.json}`
+  - `sync-strata-edama-petit-0.1-31b-a3b-Q4_0-pstate/{benchmark.json,score.json,outputs.jsonl,sync-strata-server.log,strata-edama-petit.json}`
 
 ## 再実行コマンド（PowerShell 5.1）
 
@@ -127,4 +162,25 @@ uv run --no-project python scripts/bench_moe_correction.py `
   --model C:\Users\Koshi\models\gemma-4-26b-a4b-it-gguf\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf `
   --out-dir bench_data/results/moe-correction/gemma-4-26b-a4b-it-ud-q4-k-m `
   --extra-arg=-np --extra-arg=1 --extra-arg=-ncmoe --extra-arg=20 --extra-arg=-b --extra-arg=512 --extra-arg=-ub --extra-arg=512
+
+# 5. sync-strata (strata-nemotron.exe) + edama-petit-0.1-31b-a3b (Q4_0)
+# 5a. 別ウィンドウまたはバックグラウンドで sync-strata HTTP サーバーを起動
+$env:PYTHONPATH = "C:\Users\Koshi\sync-strata-engine\terminal"
+C:\Users\Koshi\nh-build\p8a\venv\Scripts\python.exe C:\Users\Koshi\sync-strata-engine\terminal\serve\server.py `
+  --engine strata --config bench_data/results/moe-correction/sync-strata-edama-petit-0.1-31b-a3b-Q4_0-pstate/strata-edama-petit.json --port 18086
+
+# 5b. コールドプレフィル（現行アプリ相当）計測
+uv run --no-project python scripts/bench_moe_correction.py `
+  --name edama-petit `
+  --model C:\Users\Koshi\models\edama-petit-0.1-gguf\edama-petit-0.1-31b-a3b-Q4_0.gguf `
+  --external-url http://127.0.0.1:18086 `
+  --out-dir bench_data/results/moe-correction/sync-strata-edama-petit-0.1-31b-a3b-Q4_0
+
+# 5c. /v1/prefix_states 事前登録（温キャッシュ）計測
+uv run --no-project python scripts/bench_moe_correction.py `
+  --name edama-petit `
+  --model C:\Users\Koshi\models\edama-petit-0.1-gguf\edama-petit-0.1-31b-a3b-Q4_0.gguf `
+  --external-url http://127.0.0.1:18086 `
+  --prewarm-prefix-states `
+  --out-dir bench_data/results/moe-correction/sync-strata-edama-petit-0.1-31b-a3b-Q4_0-pstate
 ```

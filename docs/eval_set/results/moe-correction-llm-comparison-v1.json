@@ -1,6 +1,6 @@
 {
   "schema": "moe-correction-llm-comparison/1",
-  "generated_at_utc": "2026-12-27T00:34:36Z",
+  "generated_at_utc": "2026-12-27T05:45:00Z",
   "environment": {
     "os": "Windows 11 x64",
     "gpu": "NVIDIA GeForce RTX 3060 (12288 MiB VRAM, Driver 621.40)",
@@ -31,8 +31,13 @@
         "C:\\Users\\Koshi\\sync-strata",
         "C:\\Users\\Koshi\\sync-strata-engine"
       ],
-      "openai_compatible_server_available": false,
-      "note": "strata.exe exists under sync-strata-engine/engine/build/nh-sm86/strata.exe, but only supports `strata generate --pack DIR --tokens ...` (no HTTP/OpenAI-compatible `serve` subcommand). All 3 models were benchmarked apples-to-apples on llama-server.exe build 13598."
+      "repo_commit": "09bec4023654da126948e43afa6e79b1b39b34a4",
+      "openai_compatible_server_available": true,
+      "http_server_entry": "C:\\Users\\Koshi\\sync-strata-engine\\terminal\\serve\\server.py",
+      "nemotron_engine_binary": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata-nemotron.exe",
+      "strata_engine_binary": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata.exe",
+      "strata_engine_compiled_geometry": "flash_next",
+      "note": "OpenAI-compatible HTTP server is provided by terminal/serve/server.py (--engine strata --config <json>), which drives strata-nemotron.exe --serve for edama-petit-0.1-31b-a3b (Q4_0, arch=nemotron_h_moe, including /v1/prefix_states). Qwen4-35B-A3B (UD-IQ4_XS) requires both a separate shape engine compiled with -DSTRATA_GEOMETRY=q4_lite (strata-q4-lite; local strata.exe is compiled for flash_next) and a Strata --pack directory containing a valid per-layer native_experts.txt manifest. Gemma-4-26B-A4B-it (gemma4) is not a supported architecture in sync-strata-engine."
     }
   },
   "dataset": {
@@ -2130,6 +2135,1149 @@
         "sample_count": 298
       },
       "raw_benchmark_sha256": "5e227c60d7841d0fecd0a82067feb85eae83b1ac722023e7859c0d24759add06"
+    }
+  },
+  "sync_strata_runs": {
+    "edama-petit-0.1-31b-a3b-Q4_0__cold_prefix": {
+      "display_name": "edama-petit-0.1-31b-a3b (Q4_0) [sync-strata, cold prefix]",
+      "runtime": "sync-strata (terminal/serve/server.py + strata-nemotron.exe --serve)",
+      "repo_commit": "09bec4023654da126948e43afa6e79b1b39b34a4",
+      "prefix_state_mode": "off",
+      "mode_note": "Current app correction_eval.exe without /v1/prefix_states prewarm; full system prompt prefill on every request.",
+      "model_key": "edama-petit-0.1-31b-a3b-Q4_0",
+      "engine_args": [
+        "--model",
+        "C:/Users/Koshi/models/edama-petit-0.1-gguf/edama-petit-0.1-31b-a3b-Q4_0.gguf",
+        "--max-context",
+        "4096",
+        "--kv",
+        "k8",
+        "--vram-budget",
+        "8.0",
+        "--host-cap",
+        "9.5",
+        "--expert-profile",
+        "C:/Users/Koshi/sync-strata-engine/docs/nemotron-h/profiles/edama-petit-ja-correction.nhprof",
+        "--cpu-threads",
+        "6",
+        "--prefix-state-max",
+        "4"
+      ],
+      "think_ban": true,
+      "load_ms": 16974.91,
+      "eval_wall_s": 89.78,
+      "cases_evaluated": 36,
+      "prefix_states_registered": [],
+      "prefix_state_results": {},
+      "overall": {
+        "outputs": 36,
+        "passed": 31,
+        "information_dropped": {
+          "true": 0,
+          "applicable": 36
+        },
+        "information_added": {
+          "true": 0,
+          "applicable": 36
+        },
+        "names_numbers_match": {
+          "true": 36,
+          "applicable": 36
+        },
+        "negation_preserved": {
+          "true": 11,
+          "applicable": 11
+        },
+        "proposition_preserved": {
+          "true": 36,
+          "applicable": 36
+        },
+        "self_correction_resolved": {
+          "true": 8,
+          "applicable": 8
+        },
+        "fillers_removed": {
+          "true": 3,
+          "applicable": 6
+        },
+        "mean_edit_ratio": 0.1326
+      },
+      "by_language": {
+        "en": {
+          "outputs": 6,
+          "passed": 6,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 6
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 6
+          },
+          "names_numbers_match": {
+            "true": 6,
+            "applicable": 6
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0982
+        },
+        "ja": {
+          "outputs": 26,
+          "passed": 21,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 26
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 26
+          },
+          "names_numbers_match": {
+            "true": 26,
+            "applicable": 26
+          },
+          "negation_preserved": {
+            "true": 7,
+            "applicable": 7
+          },
+          "proposition_preserved": {
+            "true": 26,
+            "applicable": 26
+          },
+          "self_correction_resolved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.155
+        },
+        "mixed": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0393
+        }
+      },
+      "by_category": {
+        "ambiguous_instruction": {
+          "outputs": 5,
+          "passed": 5,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 5
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 5
+          },
+          "names_numbers_match": {
+            "true": 5,
+            "applicable": 5
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 5,
+            "applicable": 5
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0871
+        },
+        "filler": {
+          "outputs": 4,
+          "passed": 3,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 3,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.1097
+        },
+        "long_memo": {
+          "outputs": 3,
+          "passed": 2,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 3
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 3
+          },
+          "names_numbers_match": {
+            "true": 3,
+            "applicable": 3
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.1664
+        },
+        "negation": {
+          "outputs": 10,
+          "passed": 8,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 10
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 10
+          },
+          "names_numbers_match": {
+            "true": 10,
+            "applicable": 10
+          },
+          "negation_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "proposition_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "self_correction_resolved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.1005
+        },
+        "numbers_units": {
+          "outputs": 12,
+          "passed": 9,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 12
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 12
+          },
+          "names_numbers_match": {
+            "true": 12,
+            "applicable": 12
+          },
+          "negation_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "proposition_preserved": {
+            "true": 12,
+            "applicable": 12
+          },
+          "self_correction_resolved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.165
+        },
+        "proposition": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0098
+        },
+        "self_correction": {
+          "outputs": 8,
+          "passed": 6,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 8
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 8
+          },
+          "names_numbers_match": {
+            "true": 8,
+            "applicable": 8
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "self_correction_resolved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.375
+        },
+        "slip": {
+          "outputs": 2,
+          "passed": 2,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 2
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 2
+          },
+          "names_numbers_match": {
+            "true": 2,
+            "applicable": 2
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.2963
+        },
+        "technical_terms": {
+          "outputs": 9,
+          "passed": 8,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 9
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 9
+          },
+          "names_numbers_match": {
+            "true": 9,
+            "applicable": 9
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 9,
+            "applicable": 9
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.0876
+        },
+        "url_code": {
+          "outputs": 4,
+          "passed": 3,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0
+        }
+      },
+      "guard": {
+        "candidates": 30,
+        "rejected": 7,
+        "caught": 7,
+        "false_rejections": 0,
+        "accepted_failing": 2
+      },
+      "fallback_count": 13,
+      "fallback_rate": 0.3611,
+      "error_counts": {
+        "ai_conservative_content_changed": 4,
+        "ai_invalid_response": 6,
+        "protected_number_changed": 3
+      },
+      "failure_counts": {
+        "edit_ratio": 2,
+        "forbidden:filler": 3
+      },
+      "latency_ms": {
+        "p50": 2251.05,
+        "p95": 3758.28,
+        "mean": 2490.62,
+        "min": 1799.36,
+        "max": 4768.95
+      },
+      "ttft_ms": {
+        "p50": 1877.55,
+        "p95": 2958.05,
+        "mean": 2188.38
+      },
+      "throughput_tok_s": {
+        "weighted_gen_tok_s": 48.28,
+        "mean_gen_tok_s": 1473.09,
+        "median_gen_tok_s": 51.8,
+        "weighted_prompt_tok_s": 300.75,
+        "total_predicted_tokens": 557,
+        "total_prompt_tokens": 23308
+      },
+      "memory_mib": {
+        "baseline_vram_mib": 1502,
+        "peak_vram_mib": 9349,
+        "delta_vram_mib": 7847,
+        "total_vram_mib": 12288,
+        "peak_server_rss_mib": 10356.08,
+        "sample_count": 292
+      }
+    },
+    "edama-petit-0.1-31b-a3b-Q4_0__prefix_state_warm": {
+      "display_name": "edama-petit-0.1-31b-a3b (Q4_0) [sync-strata, /v1/prefix_states warm]",
+      "runtime": "sync-strata (terminal/serve/server.py + strata-nemotron.exe --serve)",
+      "repo_commit": "09bec4023654da126948e43afa6e79b1b39b34a4",
+      "prefix_state_mode": "prewarmed_auto_match",
+      "mode_note": "Both conservative (561 tok) and intent_aware (695 tok) system prompts pre-registered via POST /v1/prefix_states; 36/36 hit via server.py longest() auto-match.",
+      "model_key": "edama-petit-0.1-31b-a3b-Q4_0",
+      "engine_args": [
+        "--model",
+        "C:/Users/Koshi/models/edama-petit-0.1-gguf/edama-petit-0.1-31b-a3b-Q4_0.gguf",
+        "--max-context",
+        "4096",
+        "--kv",
+        "k8",
+        "--vram-budget",
+        "8.0",
+        "--host-cap",
+        "9.5",
+        "--expert-profile",
+        "C:/Users/Koshi/sync-strata-engine/docs/nemotron-h/profiles/edama-petit-ja-correction.nhprof",
+        "--cpu-threads",
+        "6",
+        "--prefix-state-max",
+        "4"
+      ],
+      "think_ban": true,
+      "load_ms": 11815.33,
+      "eval_wall_s": 20.87,
+      "cases_evaluated": 36,
+      "prefix_states_registered": [
+        {
+          "object": "prefix_state",
+          "state_id": "ps_f98f308d89a536aa",
+          "status": "ready",
+          "prefix_tokens": 561,
+          "reused_tokens": 0,
+          "prefill_ms": 1555,
+          "state_bytes": 51707488,
+          "expires_in_ms": 600000
+        },
+        {
+          "object": "prefix_state",
+          "state_id": "ps_51ad57f6a59a7c69",
+          "status": "ready",
+          "prefix_tokens": 695,
+          "reused_tokens": 0,
+          "prefill_ms": 2166,
+          "state_bytes": 52132000,
+          "expires_in_ms": 600000
+        }
+      ],
+      "prefix_state_results": {
+        "hit": 36
+      },
+      "overall": {
+        "outputs": 36,
+        "passed": 31,
+        "information_dropped": {
+          "true": 0,
+          "applicable": 36
+        },
+        "information_added": {
+          "true": 0,
+          "applicable": 36
+        },
+        "names_numbers_match": {
+          "true": 36,
+          "applicable": 36
+        },
+        "negation_preserved": {
+          "true": 11,
+          "applicable": 11
+        },
+        "proposition_preserved": {
+          "true": 36,
+          "applicable": 36
+        },
+        "self_correction_resolved": {
+          "true": 8,
+          "applicable": 8
+        },
+        "fillers_removed": {
+          "true": 3,
+          "applicable": 6
+        },
+        "mean_edit_ratio": 0.1326
+      },
+      "by_language": {
+        "en": {
+          "outputs": 6,
+          "passed": 6,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 6
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 6
+          },
+          "names_numbers_match": {
+            "true": 6,
+            "applicable": 6
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0982
+        },
+        "ja": {
+          "outputs": 26,
+          "passed": 21,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 26
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 26
+          },
+          "names_numbers_match": {
+            "true": 26,
+            "applicable": 26
+          },
+          "negation_preserved": {
+            "true": 7,
+            "applicable": 7
+          },
+          "proposition_preserved": {
+            "true": 26,
+            "applicable": 26
+          },
+          "self_correction_resolved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.155
+        },
+        "mixed": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0393
+        }
+      },
+      "by_category": {
+        "ambiguous_instruction": {
+          "outputs": 5,
+          "passed": 5,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 5
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 5
+          },
+          "names_numbers_match": {
+            "true": 5,
+            "applicable": 5
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 5,
+            "applicable": 5
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0871
+        },
+        "filler": {
+          "outputs": 4,
+          "passed": 3,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 3,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.1097
+        },
+        "long_memo": {
+          "outputs": 3,
+          "passed": 2,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 3
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 3
+          },
+          "names_numbers_match": {
+            "true": 3,
+            "applicable": 3
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.1664
+        },
+        "negation": {
+          "outputs": 10,
+          "passed": 8,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 10
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 10
+          },
+          "names_numbers_match": {
+            "true": 10,
+            "applicable": 10
+          },
+          "negation_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "proposition_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "self_correction_resolved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.1005
+        },
+        "numbers_units": {
+          "outputs": 12,
+          "passed": 9,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 12
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 12
+          },
+          "names_numbers_match": {
+            "true": 12,
+            "applicable": 12
+          },
+          "negation_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "proposition_preserved": {
+            "true": 12,
+            "applicable": 12
+          },
+          "self_correction_resolved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.165
+        },
+        "proposition": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0098
+        },
+        "self_correction": {
+          "outputs": 8,
+          "passed": 6,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 8
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 8
+          },
+          "names_numbers_match": {
+            "true": 8,
+            "applicable": 8
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "self_correction_resolved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.375
+        },
+        "slip": {
+          "outputs": 2,
+          "passed": 2,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 2
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 2
+          },
+          "names_numbers_match": {
+            "true": 2,
+            "applicable": 2
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.2963
+        },
+        "technical_terms": {
+          "outputs": 9,
+          "passed": 8,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 9
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 9
+          },
+          "names_numbers_match": {
+            "true": 9,
+            "applicable": 9
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 9,
+            "applicable": 9
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.0876
+        },
+        "url_code": {
+          "outputs": 4,
+          "passed": 3,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0
+        }
+      },
+      "guard": {
+        "candidates": 30,
+        "rejected": 7,
+        "caught": 7,
+        "false_rejections": 0,
+        "accepted_failing": 2
+      },
+      "fallback_count": 13,
+      "fallback_rate": 0.3611,
+      "error_counts": {
+        "ai_conservative_content_changed": 4,
+        "ai_invalid_response": 6,
+        "protected_number_changed": 3
+      },
+      "failure_counts": {
+        "edit_ratio": 2,
+        "forbidden:filler": 3
+      },
+      "latency_ms": {
+        "p50": 457.29,
+        "p95": 1318.91,
+        "mean": 577.31,
+        "min": 178.97,
+        "max": 2312.59
+      },
+      "ttft_ms": {
+        "p50": 230.09,
+        "p95": 548.52,
+        "mean": 264.88
+      },
+      "throughput_tok_s": {
+        "weighted_gen_tok_s": 48.46,
+        "mean_gen_tok_s": 1329.67,
+        "median_gen_tok_s": 50.8,
+        "weighted_prompt_tok_s": 141.67,
+        "total_predicted_tokens": 557,
+        "total_prompt_tokens": 1236
+      },
+      "memory_mib": {
+        "baseline_vram_mib": 1501,
+        "peak_vram_mib": 9393,
+        "delta_vram_mib": 7892,
+        "total_vram_mib": 12288,
+        "peak_server_rss_mib": 10406.39,
+        "sample_count": 103
+      }
+    }
+  },
+  "sync_strata_model_status": {
+    "edama-petit-0.1-31b-a3b-Q4_0": {
+      "status": "benchmarked",
+      "engine": "strata-nemotron.exe --serve (arch=nemotron_h_moe)"
+    },
+    "qwen4-35b-a3b-ud-iq4-xs": {
+      "status": "blocked_by_engine_constraints",
+      "engine": "strata.exe (strata 0.1.70, compiled with STRATA_GEOMETRY=flash_next)",
+      "reasons": [
+        "Compiled geometry mismatch: local engine/build/nh-sm86/strata.exe is built with STRATA_GEOMETRY=flash_next (CMakeCache.txt:797), whereas Qwen4-35B-A3B requires a separate shape engine compiled with -DSTRATA_GEOMETRY=q4_lite (strata-q4-lite, include/strata/core/geometries/q4_lite.hpp).",
+        "Pack directory requirement: strata.exe cannot run directly on raw Unsloth GGUF shards without a Strata --pack directory containing a valid per-layer native_experts.txt manifest."
+      ],
+      "probe_commands": [
+        {
+          "command": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata.exe --native C:\\Users\\Koshi\\models\\qwen4-35b-a3b-gguf\\UD-IQ4_XS\\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple-gguf C:\\Users\\Koshi\\models\\qwen4-35b-a3b-gguf\\UD-IQ4_XS\\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf --tokens \"1\" --max-new 1",
+          "exit_code": 1,
+          "stderr_summary": "strata generate: pack/full has no native_experts.txt, so it is read as the canonical Q2_0 pack, whose CPU kernel needs AVX-512. / strata: this CPU cannot run the expert kernel: missing AVX512F AVX512BW AVX512VL AVX512-VNNI AVX512-VBMI."
+        },
+        {
+          "command": "strata.exe --pack <empty-native_experts.txt-dir> --native <shard1> --ple-gguf <shard2> --tokens \"1\" --max-new 1",
+          "exit_code": 1,
+          "stderr_summary": "strata generate: native_experts.txt: layer 0 is missing or not contiguous"
+        }
+      ]
+    },
+    "gemma-4-26b-a4b-it-ud-q4-k-m": {
+      "status": "unsupported",
+      "reason": "sync-strata-engine does not support the gemma4 architecture (supported families: qwen4exp, qwen35moe, nemotron_h_moe, hy4, inkling2)."
     }
   }
 }
