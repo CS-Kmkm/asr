@@ -79,6 +79,14 @@ test("MoE server controls and RTX 3060 / sync-strata presets save cleanly", asyn
     localServer: expect.objectContaining({ autoStart: false }),
   });
 
+  // Apply strata-gemma4 external loopback preset
+  fireEvent.change(screen.getByRole("combobox", { name: "MoE / runtime preset" }), { target: { value: "sync-strata-gemma4" } });
+  expect(onSave).toHaveBeenLastCalledWith({
+    localCorrectionBaseUrl: "http://127.0.0.1:8087/v1",
+    localCorrectionModel: "gemma-4-26b-a4b-it",
+    localServer: expect.objectContaining({ autoStart: false, cpuMoe: false, lazyMode: false, batchSize: null, extraShards: [] }),
+  });
+
   // Manual edit of extra shards preserves spaces and trailing newlines while typing
   onSave.mockClear();
   const shardsBox = screen.getByRole("textbox", { name: /Extra GGUF shards/ }) as HTMLTextAreaElement;
