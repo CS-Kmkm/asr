@@ -88,6 +88,19 @@ const LOCAL_MOE_PRESETS: LocalPreset[] = [
       extraShards: [],
     },
   },
+  {
+    id: "sync-strata-gemma4",
+    label: "strata-gemma4 · Gemma-4-26B-A4B-it (external loopback http://127.0.0.1:8087/v1)",
+    baseUrl: "http://127.0.0.1:8087/v1",
+    model: "gemma-4-26b-a4b-it",
+    server: {
+      autoStart: false,
+      cpuMoe: false,
+      lazyMode: false,
+      batchSize: null,
+      extraShards: [],
+    },
+  },
 ];
 
 function normalizeServer(config: LocalServerConfig): LocalServerConfig {
@@ -167,7 +180,7 @@ export function LocalServerSettings({ settings, onSave, recording }: { settings:
   return <section className="panel local-server">
     <div className="setting-title">
       <h3 className="subsection-title">{t("Local AI server")}</h3>
-      <HelpHint label={t("Local AI server")}>{[t("Manage an existing llama.cpp llama-server and GGUF model on this computer. No server or model is downloaded. vLLM can be used through a separately operated OpenAI-compatible endpoint; Windows-native vLLM is not supported."), t("Uses the local endpoint and model name configured above. Bind to numeric loopback HTTP with /v1. GPU layers 0 uses CPU; higher values share GPU memory with speech recognition. Stop this app's server before changing its configuration."), t("To use sync-strata (Qwen4-35B-A3B or edama-petit with prefix-state caching), start it separately (sync up --api-only), keep automatic startup off, and point the local endpoint to http://127.0.0.1:8080/v1.")].join("\n\n")}</HelpHint>
+      <HelpHint label={t("Local AI server")}>{[t("Manage an existing llama.cpp llama-server and GGUF model on this computer. No server or model is downloaded. vLLM can be used through a separately operated OpenAI-compatible endpoint; Windows-native vLLM is not supported."), t("Uses the local endpoint and model name configured above. Bind to numeric loopback HTTP with /v1. GPU layers 0 uses CPU; higher values share GPU memory with speech recognition. Stop this app's server before changing its configuration."), t("To use sync-strata (strata-gemma4 for gemma-4-26b-a4b-it at http://127.0.0.1:8087/v1 or strata-nemotron for edama-petit with prefix-state caching, or Qwen4-35B-A3B at http://127.0.0.1:8080/v1), start it separately, keep automatic startup off, and point the local endpoint to its loopback /v1 URL.")].join("\n\n")}</HelpHint>
     </div>
     <fieldset className="local-server-fields" disabled={busy || recording}>
       <div className="form-grid">

@@ -1,6 +1,6 @@
 {
   "schema": "moe-correction-llm-comparison/1",
-  "generated_at_utc": "2026-12-27T05:45:00Z",
+  "generated_at_utc": "2026-12-31T09:50:00Z",
   "environment": {
     "os": "Windows 11 x64",
     "gpu": "NVIDIA GeForce RTX 3060 (12288 MiB VRAM, Driver 621.40)",
@@ -31,13 +31,30 @@
         "C:\\Users\\Koshi\\sync-strata",
         "C:\\Users\\Koshi\\sync-strata-engine"
       ],
-      "repo_commit": "09bec4023654da126948e43afa6e79b1b39b34a4",
+      "repo_commit": "cf2031c92",
+      "merged_prs": [
+        {
+          "pr": 1,
+          "branch": "feat/nemotron-h-moe",
+          "commit": "8505d2add",
+          "engine": "strata-nemotron.exe",
+          "arch": "nemotron_h_moe"
+        },
+        {
+          "pr": 2,
+          "branch": "feat/gemma4",
+          "commit": "cf2031c92",
+          "engine": "strata-gemma4.exe",
+          "arch": "gemma4"
+        }
+      ],
       "openai_compatible_server_available": true,
       "http_server_entry": "C:\\Users\\Koshi\\sync-strata-engine\\terminal\\serve\\server.py",
       "nemotron_engine_binary": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata-nemotron.exe",
+      "gemma4_engine_binary": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata-gemma4.exe",
       "strata_engine_binary": "C:\\Users\\Koshi\\sync-strata-engine\\engine\\build\\nh-sm86\\strata.exe",
       "strata_engine_compiled_geometry": "flash_next",
-      "note": "OpenAI-compatible HTTP server is provided by terminal/serve/server.py (--engine strata --config <json>), which drives strata-nemotron.exe --serve for edama-petit-0.1-31b-a3b (Q4_0, arch=nemotron_h_moe, including /v1/prefix_states). Qwen4-35B-A3B (UD-IQ4_XS) requires both a separate shape engine compiled with -DSTRATA_GEOMETRY=q4_lite (strata-q4-lite; local strata.exe is compiled for flash_next) and a Strata --pack directory containing a valid per-layer native_experts.txt manifest. Gemma-4-26B-A4B-it (gemma4) is not a supported architecture in sync-strata-engine."
+      "note": "OpenAI-compatible HTTP server is provided by terminal/serve/server.py (--engine strata --config <json>), which drives an engine binary over the stdin/stdout --serve protocol. Two architectures are supported and benchmarked with JSON contract v1 (/v1/prefix_states, prefix_state on /v1/chat/completions, DELETE /v1/prefix_states/{state_id}): strata-nemotron.exe for edama-petit-0.1-31b-a3b (Q4_0, arch=nemotron_h_moe; PR #1, 8505d2add) and strata-gemma4.exe for Gemma-4-26B-A4B-it (UD-Q4_K_M, arch=gemma4; PR #2, cf2031c92). Qwen4-35B-A3B (UD-IQ4_XS) remains blocked: it requires a separate shape engine compiled with -DSTRATA_GEOMETRY=q4_lite (strata-q4-lite; local strata.exe is compiled for flash_next) and a Strata --pack directory containing a valid per-layer native_experts.txt manifest."
     }
   },
   "dataset": {
@@ -3248,6 +3265,902 @@
         "peak_server_rss_mib": 10406.39,
         "sample_count": 103
       }
+    },
+    "gemma-4-26b-a4b-it-ud-q4-k-m-pstate": {
+      "display_name": "Gemma-4-26B-A4B-it (UD-Q4_K_M) [sync-strata, /v1/prefix_states warm]",
+      "runtime": "sync-strata (terminal/serve/server.py + strata-gemma4.exe --serve, arch=gemma4)",
+      "repo_commit": "cf2031c92",
+      "prefix_state_mode": "prewarmed_auto_match",
+      "mode_note": "Both conservative (532 tok) and intent_aware (652 tok) system prompts pre-registered via POST /v1/prefix_states; 36/36 hit.",
+      "model_key": "gemma-4-26b-a4b-it-ud-q4-k-m",
+      "engine_args": [
+        "--model",
+        "C:/Users/Koshi/models/gemma-4-26b-a4b-it-gguf/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+        "--max-context",
+        "4096",
+        "--kv",
+        "k8",
+        "--vram-budget",
+        "8.0",
+        "--host-cap",
+        "9.5",
+        "--expert-profile",
+        "C:/Users/Koshi/sync-strata-engine/docs/gemma4/profiles/gemma4-26b-ja-correction.g4prof",
+        "--cpu-threads",
+        "6",
+        "--prefix-state-max",
+        "4"
+      ],
+      "engine_args_source": "sync-strata-engine docs/gemma4/strata-gemma4-26b.example.json (the externally launched server's config is not captured in benchmark.json)",
+      "route_profile": "docs/gemma4/profiles/gemma4-26b-ja-correction.g4prof",
+      "tokenizer": "C:/Users/Koshi/models/gemma-4-26b-a4b-it-gguf/tokenizer",
+      "think_ban": false,
+      "reasoning_token_cases": 0,
+      "load_ms": null,
+      "load_ms_note": "External server (--external-url); startup time is not measured by the harness.",
+      "eval_wall_s": 23.2,
+      "cases_evaluated": 36,
+      "prefix_states_registered": [
+        {
+          "object": "prefix_state",
+          "state_id": "ps_96a6499b3687fd27",
+          "status": "ready",
+          "prefix_tokens": 532,
+          "reused_tokens": 0,
+          "prefill_ms": 1147,
+          "state_bytes": 61797120,
+          "expires_in_ms": 600000
+        },
+        {
+          "object": "prefix_state",
+          "state_id": "ps_c67c08797ab76051",
+          "status": "ready",
+          "prefix_tokens": 652,
+          "reused_tokens": 0,
+          "prefill_ms": 1744,
+          "state_bytes": 75736320,
+          "expires_in_ms": 600000
+        }
+      ],
+      "prefix_state_results": {
+        "hit": 36
+      },
+      "overall": {
+        "outputs": 36,
+        "passed": 36,
+        "information_dropped": {
+          "true": 0,
+          "applicable": 36
+        },
+        "information_added": {
+          "true": 0,
+          "applicable": 36
+        },
+        "names_numbers_match": {
+          "true": 36,
+          "applicable": 36
+        },
+        "negation_preserved": {
+          "true": 11,
+          "applicable": 11
+        },
+        "proposition_preserved": {
+          "true": 36,
+          "applicable": 36
+        },
+        "self_correction_resolved": {
+          "true": 8,
+          "applicable": 8
+        },
+        "fillers_removed": {
+          "true": 6,
+          "applicable": 6
+        },
+        "mean_edit_ratio": 0.0908
+      },
+      "by_language": {
+        "en": {
+          "outputs": 6,
+          "passed": 6,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 6
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 6
+          },
+          "names_numbers_match": {
+            "true": 6,
+            "applicable": 6
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0846
+        },
+        "ja": {
+          "outputs": 26,
+          "passed": 26,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 26
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 26
+          },
+          "names_numbers_match": {
+            "true": 26,
+            "applicable": 26
+          },
+          "negation_preserved": {
+            "true": 7,
+            "applicable": 7
+          },
+          "proposition_preserved": {
+            "true": 26,
+            "applicable": 26
+          },
+          "self_correction_resolved": {
+            "true": 6,
+            "applicable": 6
+          },
+          "fillers_removed": {
+            "true": 4,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.1002
+        },
+        "mixed": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0393
+        }
+      },
+      "by_category": {
+        "ambiguous_instruction": {
+          "outputs": 5,
+          "passed": 5,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 5
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 5
+          },
+          "names_numbers_match": {
+            "true": 5,
+            "applicable": 5
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 5,
+            "applicable": 5
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0
+        },
+        "filler": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 4,
+            "applicable": 4
+          },
+          "mean_edit_ratio": 0.1437
+        },
+        "long_memo": {
+          "outputs": 3,
+          "passed": 3,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 3
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 3
+          },
+          "names_numbers_match": {
+            "true": 3,
+            "applicable": 3
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.1674
+        },
+        "negation": {
+          "outputs": 10,
+          "passed": 10,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 10
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 10
+          },
+          "names_numbers_match": {
+            "true": 10,
+            "applicable": 10
+          },
+          "negation_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "proposition_preserved": {
+            "true": 10,
+            "applicable": 10
+          },
+          "self_correction_resolved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "fillers_removed": {
+            "true": 2,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.0545
+        },
+        "numbers_units": {
+          "outputs": 12,
+          "passed": 12,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 12
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 12
+          },
+          "names_numbers_match": {
+            "true": 12,
+            "applicable": 12
+          },
+          "negation_preserved": {
+            "true": 3,
+            "applicable": 3
+          },
+          "proposition_preserved": {
+            "true": 12,
+            "applicable": 12
+          },
+          "self_correction_resolved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "fillers_removed": {
+            "true": 2,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.112
+        },
+        "proposition": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.0
+        },
+        "self_correction": {
+          "outputs": 8,
+          "passed": 8,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 8
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 8
+          },
+          "names_numbers_match": {
+            "true": 8,
+            "applicable": 8
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "self_correction_resolved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "fillers_removed": {
+            "true": 0,
+            "applicable": 0
+          },
+          "mean_edit_ratio": 0.2934
+        },
+        "slip": {
+          "outputs": 2,
+          "passed": 2,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 2
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 2
+          },
+          "names_numbers_match": {
+            "true": 2,
+            "applicable": 2
+          },
+          "negation_preserved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "proposition_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.2963
+        },
+        "technical_terms": {
+          "outputs": 9,
+          "passed": 9,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 9
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 9
+          },
+          "names_numbers_match": {
+            "true": 9,
+            "applicable": 9
+          },
+          "negation_preserved": {
+            "true": 2,
+            "applicable": 2
+          },
+          "proposition_preserved": {
+            "true": 9,
+            "applicable": 9
+          },
+          "self_correction_resolved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "fillers_removed": {
+            "true": 2,
+            "applicable": 2
+          },
+          "mean_edit_ratio": 0.0437
+        },
+        "url_code": {
+          "outputs": 4,
+          "passed": 4,
+          "information_dropped": {
+            "true": 0,
+            "applicable": 4
+          },
+          "information_added": {
+            "true": 0,
+            "applicable": 4
+          },
+          "names_numbers_match": {
+            "true": 4,
+            "applicable": 4
+          },
+          "negation_preserved": {
+            "true": 1,
+            "applicable": 1
+          },
+          "proposition_preserved": {
+            "true": 4,
+            "applicable": 4
+          },
+          "self_correction_resolved": {
+            "true": 0,
+            "applicable": 0
+          },
+          "fillers_removed": {
+            "true": 1,
+            "applicable": 1
+          },
+          "mean_edit_ratio": 0.0156
+        }
+      },
+      "guard": {
+        "candidates": 36,
+        "rejected": 0,
+        "caught": 0,
+        "false_rejections": 0,
+        "accepted_failing": 0
+      },
+      "fallback_count": 0,
+      "fallback_rate": 0.0,
+      "error_counts": {},
+      "failure_counts": {},
+      "latency_ms": {
+        "p50": 513.78,
+        "p95": 1422.72,
+        "mean": 640.73,
+        "min": 244.89,
+        "max": 2357.0
+      },
+      "ttft_ms": {
+        "p50": 138.43,
+        "p95": 319.15,
+        "mean": 168.1
+      },
+      "throughput_tok_s": {
+        "weighted_gen_tok_s": 41.87,
+        "mean_gen_tok_s": 43.28,
+        "median_gen_tok_s": 44.5,
+        "weighted_prompt_tok_s": 216.97,
+        "total_predicted_tokens": 712,
+        "total_prompt_tokens": 1231
+      },
+      "memory_mib": {
+        "baseline_vram_mib": 9448,
+        "peak_vram_mib": 9519,
+        "delta_vram_mib": 71,
+        "total_vram_mib": 12288,
+        "peak_server_rss_mib": 39.1,
+        "sample_count": 101
+      },
+      "memory_note": "peak_server_rss_mib covers only the PID(s) passed via --monitor-pid; it does not include the strata-gemma4.exe host tier (8.838 GiB at --vram-budget 8.0, see coresidency_haas15_strata_gemma4).",
+      "raw_benchmark_sha256": "71831cce9025dd6542fbe438dd366a64e204dc5cf3cc580e383e05a6b3bbd23b"
+    }
+  },
+  "coresidency_haas15_strata_gemma4": {
+    "measured_at_utc": "2026-12-31T09:35:07Z",
+    "source_files": [
+      "bench_data/results/moe-correction/coresidency-haas15-strata-gemma4/coresidency_e2e_report.json",
+      "bench_data/results/moe-correction/coresidency-haas15-strata-gemma4/engine_stats_coresident.json"
+    ],
+    "content_policy": "Metrics and status codes only; transcripts, generated text, audio file names and state IDs are omitted.",
+    "resident_asr": {
+      "runtime": "speech.cpp v0.20.0",
+      "device": "Vulkan0",
+      "model": "Haas-629M-ja-v1.5-Q8_0.gguf",
+      "ready_ms": 5231.86,
+      "vram_idle_used_mib": 1938,
+      "vram_haas_resident_used_mib": 2684,
+      "warmup_wall_ms": [
+        136.43,
+        60.78
+      ],
+      "vram_after_cleanup_used_mib": 1703
+    },
+    "llm_engine": "strata-gemma4.exe --serve (arch=gemma4, sync-strata-engine cf2031c92)",
+    "serve_script": "C:\\Users\\Koshi\\sync-strata-engine\\tools\\gemma4\\serve_gemma4.ps1",
+    "expert_profile": "C:\\Users\\Koshi\\sync-strata-engine\\docs\\gemma4\\profiles\\gemma4-26b-ja-correction.g4prof",
+    "errors_or_oom": 0,
+    "trials": {
+      "vram_budget_8p0": {
+        "vram_budget_gib": 8.0,
+        "profile": "recommended_default",
+        "server_ready_ms": 22664.01,
+        "device_vram_mib": {
+          "before_load_used": 2684,
+          "after_load_used": 10265,
+          "e2e_poller_min": 2583,
+          "e2e_poller_peak": 10265,
+          "e2e_poller_samples": 182,
+          "stats_run_after_load": 10340,
+          "stats_run_during_200tok": 10290,
+          "total": 12288
+        },
+        "engine_stats": {
+          "vram_budget_bytes": 8589934592,
+          "vram_process_bytes": 7928205312,
+          "vram_process_gib": 7.384,
+          "vram_dense_bytes": 2578684416,
+          "vram_expert_bytes": 4870666240,
+          "vram_scratch_bytes": 363395840,
+          "expert_slots": 1304,
+          "host_experts": 2536,
+          "host_tier_bytes": 9489612800,
+          "host_tier_gib": 8.838,
+          "host_tier_mapped_mib": 9050.0,
+          "host_resident_pct": 100,
+          "host_refaults": 0,
+          "host_sweeps": 0,
+          "process_private_delta_mib": 0.0,
+          "system_commit_delta_mib": 68.3,
+          "virtual_lock": false,
+          "load_ms": 15784.5,
+          "prefill_tokens": 560,
+          "prefill_ms": 2090.42,
+          "decode_tokens": 199,
+          "decode_ms": 6846.76,
+          "cpu_expert_evals": 18321,
+          "gpu_expert_evals": 163839,
+          "streamed_expert_loads": 1601
+        },
+        "hotkey_e2e": {
+          "prefill": {
+            "http_status": 200,
+            "client_wall_ms": 1085.28,
+            "status": "ready",
+            "prefix_tokens": 106,
+            "reused_tokens": 0,
+            "prefill_ms": 1078,
+            "state_bytes": 12312960,
+            "expires_in_ms": 120000
+          },
+          "concurrent_haas_asr_wall_ms": 92.36,
+          "concurrent_haas_asr_stop": "complete",
+          "chat1_haas_transcript": {
+            "ttft_ms": 145.94,
+            "wall_ms": 663.69,
+            "prefix_state": {
+              "result": "hit",
+              "cached_tokens": 106,
+              "evaluated_tokens": 28
+            },
+            "prompt_tokens": 134,
+            "completion_tokens": 20,
+            "cached_tokens": 106,
+            "reasoning_tokens": 0,
+            "reasoning_empty": true,
+            "predicted_per_second": 38.6
+          },
+          "chat2_reuse_self_correction": {
+            "ttft_ms": 165.76,
+            "wall_ms": 595.44,
+            "prefix_state": {
+              "result": "hit",
+              "cached_tokens": 106,
+              "evaluated_tokens": 34
+            },
+            "prompt_tokens": 140,
+            "completion_tokens": 18,
+            "cached_tokens": 106,
+            "reasoning_tokens": 0,
+            "reasoning_empty": true,
+            "predicted_per_second": 41.9
+          },
+          "delete_status": 204
+        },
+        "bench36": {
+          "outputs": 36,
+          "passed": 36,
+          "self_correction_resolved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "fillers_removed": {
+            "true": 6,
+            "applicable": 6
+          },
+          "negation_preserved": {
+            "true": 11,
+            "applicable": 11
+          },
+          "mean_edit_ratio": 0.0908,
+          "fallback_count": 0,
+          "fallback_rate": 0.0,
+          "guard": {
+            "candidates": 36,
+            "rejected": 0,
+            "caught": 0,
+            "false_rejections": 0,
+            "accepted_failing": 0
+          },
+          "prefix_state_results": {
+            "hit": 36
+          },
+          "latency_ms": {
+            "p50": 515.36,
+            "p95": 1420.42,
+            "mean": 647.66,
+            "min": 253.92,
+            "max": 2371.31
+          },
+          "ttft_ms": {
+            "p50": 148.22,
+            "p95": 317.05,
+            "mean": 174.31
+          },
+          "throughput_tok_s": {
+            "weighted_gen_tok_s": 41.8,
+            "mean_gen_tok_s": 43.21,
+            "median_gen_tok_s": 44.05,
+            "weighted_prompt_tok_s": 214.2,
+            "total_predicted_tokens": 712,
+            "total_prompt_tokens": 1231
+          },
+          "eval_wall_s": 23.42,
+          "memory_mib": {
+            "baseline_vram_mib": 10225,
+            "peak_vram_mib": 10237,
+            "delta_vram_mib": 12,
+            "total_vram_mib": 12288,
+            "peak_server_rss_mib": null,
+            "sample_count": 102
+          }
+        },
+        "post_bench_haas_asr_wall_ms": [
+          76.83,
+          50.68,
+          54.78
+        ],
+        "post_bench_haas_asr_all_complete": true
+      },
+      "vram_budget_7p5": {
+        "vram_budget_gib": 7.5,
+        "profile": "extra_vram_headroom",
+        "server_ready_ms": 10038.1,
+        "device_vram_mib": {
+          "before_load_used": 2411,
+          "after_load_used": 9647,
+          "e2e_poller_min": 2411,
+          "e2e_poller_peak": 9968,
+          "e2e_poller_samples": 150,
+          "stats_run_after_load": 9699,
+          "stats_run_during_200tok": 9766,
+          "total": 12288
+        },
+        "engine_stats": {
+          "vram_budget_bytes": 8053063680,
+          "vram_process_bytes": 7391330304,
+          "vram_process_gib": 6.884,
+          "vram_dense_bytes": 2578684416,
+          "vram_expert_bytes": 4334161920,
+          "vram_scratch_bytes": 363395840,
+          "expert_slots": 1160,
+          "host_experts": 2680,
+          "host_tier_bytes": 10025607168,
+          "host_tier_gib": 9.337,
+          "host_tier_mapped_mib": 9561.2,
+          "host_resident_pct": 100,
+          "host_refaults": 0,
+          "host_sweeps": 0,
+          "process_private_delta_mib": 0.0,
+          "system_commit_delta_mib": 56.1,
+          "virtual_lock": false,
+          "load_ms": 9523.39,
+          "prefill_tokens": 560,
+          "prefill_ms": 2116.7,
+          "decode_tokens": 199,
+          "decode_ms": 6958.56,
+          "cpu_expert_evals": 19933,
+          "gpu_expert_evals": 162227,
+          "streamed_expert_loads": 1704
+        },
+        "hotkey_e2e": {
+          "prefill": {
+            "http_status": 200,
+            "client_wall_ms": 1052.67,
+            "status": "ready",
+            "prefix_tokens": 106,
+            "reused_tokens": 0,
+            "prefill_ms": 1045,
+            "state_bytes": 12312960,
+            "expires_in_ms": 120000
+          },
+          "concurrent_haas_asr_wall_ms": 223.72,
+          "concurrent_haas_asr_stop": "complete",
+          "chat1_haas_transcript": {
+            "ttft_ms": 154.41,
+            "wall_ms": 680.96,
+            "prefix_state": {
+              "result": "hit",
+              "cached_tokens": 106,
+              "evaluated_tokens": 28
+            },
+            "prompt_tokens": 134,
+            "completion_tokens": 20,
+            "cached_tokens": 106,
+            "reasoning_tokens": 0,
+            "reasoning_empty": true,
+            "predicted_per_second": 38.0
+          },
+          "chat2_reuse_self_correction": {
+            "ttft_ms": 157.54,
+            "wall_ms": 612.92,
+            "prefix_state": {
+              "result": "hit",
+              "cached_tokens": 106,
+              "evaluated_tokens": 34
+            },
+            "prompt_tokens": 140,
+            "completion_tokens": 18,
+            "cached_tokens": 106,
+            "reasoning_tokens": 0,
+            "reasoning_empty": true,
+            "predicted_per_second": 39.5
+          },
+          "delete_status": 204
+        },
+        "bench36": {
+          "outputs": 36,
+          "passed": 36,
+          "self_correction_resolved": {
+            "true": 8,
+            "applicable": 8
+          },
+          "fillers_removed": {
+            "true": 6,
+            "applicable": 6
+          },
+          "negation_preserved": {
+            "true": 11,
+            "applicable": 11
+          },
+          "mean_edit_ratio": 0.0908,
+          "fallback_count": 0,
+          "fallback_rate": 0.0,
+          "guard": {
+            "candidates": 36,
+            "rejected": 0,
+            "caught": 0,
+            "false_rejections": 0,
+            "accepted_failing": 0
+          },
+          "prefix_state_results": {
+            "hit": 36
+          },
+          "latency_ms": {
+            "p50": 555.88,
+            "p95": 1527.39,
+            "mean": 698.15,
+            "min": 278.19,
+            "max": 2510.66
+          },
+          "ttft_ms": {
+            "p50": 163.82,
+            "p95": 339.4,
+            "mean": 191.28
+          },
+          "throughput_tok_s": {
+            "weighted_gen_tok_s": 39.04,
+            "mean_gen_tok_s": 40.56,
+            "median_gen_tok_s": 41.2,
+            "weighted_prompt_tok_s": 192.84,
+            "total_predicted_tokens": 712,
+            "total_prompt_tokens": 1231
+          },
+          "eval_wall_s": 25.24,
+          "memory_mib": {
+            "baseline_vram_mib": 9652,
+            "peak_vram_mib": 9953,
+            "delta_vram_mib": 301,
+            "total_vram_mib": 12288,
+            "peak_server_rss_mib": null,
+            "sample_count": 108
+          }
+        },
+        "post_bench_haas_asr_wall_ms": [
+          82.73,
+          51.25,
+          53.85
+        ],
+        "post_bench_haas_asr_all_complete": true
+      }
     }
   },
   "sync_strata_model_status": {
@@ -3276,8 +4189,8 @@
       ]
     },
     "gemma-4-26b-a4b-it-ud-q4-k-m": {
-      "status": "unsupported",
-      "reason": "sync-strata-engine does not support the gemma4 architecture (supported families: qwen4exp, qwen35moe, nemotron_h_moe, hy4, inkling2)."
+      "status": "benchmarked",
+      "engine": "strata-gemma4.exe --serve (arch=gemma4)"
     }
   }
 }
