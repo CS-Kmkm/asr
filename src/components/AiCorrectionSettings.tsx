@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { CollapsibleSection, SettingRow, SettingsGroup, Toggle } from "./ui";
 import { ApiKeySettings } from "./ApiKeySettings";
-import { CommitField, StepSlider, validateModel, validateEnvironmentName, validateLocalEndpoint } from "./CommitField";
+import { CommitField, StepSlider, validateModel, validateEnvironmentName } from "./CommitField";
 import { LocalServerSettings } from "./LocalServerSettings";
 import type { Settings } from "../types";
 import { useI18n } from "../i18n";
@@ -63,13 +63,7 @@ export function AiCorrectionSettings({ settings, onSave, recording = false, afte
           />
         )}
         {settings.correctionProvider === "local" && (
-          <SettingRow
-            title={t("Local correction model")}
-            detail={t("Model ID exposed by the local OpenAI-compatible Chat Completions server. No API key is sent.")}
-            control={
-              <CommitField label={t("Local correction model")} value={settings.localCorrectionModel} onCommit={(value) => onSave({ localCorrectionModel: value })} validate={validateModel} />
-            }
-          />
+          <LocalServerSettings settings={settings} onSave={onSave} recording={recording} />
         )}
         {(settings.correctionProvider === "openai" || settings.correctionProvider === "gemini") && (
           <>
@@ -250,25 +244,6 @@ export function AiCorrectionSettings({ settings, onSave, recording = false, afte
               <CommitField label={t("Gemini API key environment variable")} value={settings.geminiApiKeyEnvVar} onCommit={(value) => onSave({ geminiApiKeyEnvVar: value })} validate={validateEnvironmentName} />
             }
           />
-        )}
-        {settings.correctionProvider === "local" && (
-          <>
-            <SettingRow
-              title={t("Local endpoint base URL")}
-              detail={t("Use a numeric loopback URL ending in /v1. Requests bypass proxies and redirects are rejected.")}
-              control={
-                <CommitField label={t("Local endpoint base URL")} value={settings.localCorrectionBaseUrl} onCommit={(value) => onSave({ localCorrectionBaseUrl: value })} validate={validateLocalEndpoint} />
-              }
-            />
-            <SettingRow
-              title={t("Local output token limit")}
-              detail={t("Includes thinking tokens. Increase for reasoning models; supported range is 128 to 32768.")}
-              control={
-                <CommitField label={t("Local output token limit")} value={String(settings.localCorrectionMaxTokens)} onCommit={(value) => onSave({ localCorrectionMaxTokens: Number(value) })} validate={(value) => Number.isInteger(Number(value)) && Number(value) >= 128 && Number(value) <= 32768 ? null : "Enter a token limit between 128 and 32768."} />
-              }
-            />
-            <LocalServerSettings settings={settings} onSave={onSave} recording={recording} />
-          </>
         )}
       </CollapsibleSection>
     </div>
