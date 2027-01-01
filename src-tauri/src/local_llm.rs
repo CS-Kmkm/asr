@@ -359,6 +359,123 @@ pub(crate) async fn stop() {
     manager().lock().await.stop().await;
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalEndpointProbe {
+    pub reachable: bool,
+    pub latency_ms: Option<u64>,
+    pub models: Vec<String>,
+    pub error: Option<String>,
+}
+
+const PROBE_MODELS_BODY_LIMIT: usize = 64 * 1024;
+const PROBE_HEALTH_BODY_LIMIT: usize = 16 * 1024;
+const PROBE_MAX_MODELS: usize = 32;
+const PROBE_MAX_MODEL_ID_LEN: usize = 128;
+
+/// Read-only reachability check and model discovery for a numeric-loopback
+/// OpenAI-compatible server. Transport errors are never surfaced verbatim.
+pub(crate) async fn probe_endpoint(base_url: &str) -> LocalEndpointProbe {
+    let failed = |error: Option<String>| LocalEndpointProbe {
+        reachable: false,
+        latency_ms: None,
+        models: Vec::new(),
+        error,
+    };
+    let Some(chat_url) = crate::correction::local_chat_completions_url(base_url)
+        .ok()
+        .filter(|url| url.path().ends_with("/v1/chat/completions"))
+    else {
+        return failed(Some("Use a numeric loopback URL ending in /v1.".into()));
+    };
+    let mut models_url = chat_url.clone();
+    let models_path = format!(
+        "{}/models",
+        chat_url.path().trim_end_matches("/chat/completions")
+    );
+    models_url.set_path(&models_path);
+    let mut health_url = chat_url;
+    health_url.set_path("/health");
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_millis(800))
+        .timeout(Duration::from_millis(1500))
+        .build()
+    else {
+        return failed(None);
+    };
+    let started = Instant::now();
+    if let Ok(response) = client.get(models_url).send().await {
+        if response.status().is_success() {
+            let models = read_bounded(response, PROBE_MODELS_BODY_LIMIT)
+                .await
+                .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                .map(|value| model_ids(&value))
+                .unwrap_or_default();
+            return LocalEndpointProbe {
+                reachable: true,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+                models,
+                error: None,
+            };
+        }
+    }
+    if let Ok(response) = client.get(health_url).send().await {
+        if response.status().is_success() {
+            let _ = read_bounded(response, PROBE_HEALTH_BODY_LIMIT).await;
+            return LocalEndpointProbe {
+                reachable: true,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+                models: Vec::new(),
+                error: None,
+            };
+        }
+    }
+    failed(None)
+}
+
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > limit {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+fn model_ids(value: &serde_json::Value) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for id in value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["id"].as_str())
+    {
+        let id = id.trim();
+        if id.is_empty()
+            || id.len() > PROBE_MAX_MODEL_ID_LEN
+            || id.chars().any(char::is_control)
+            || models.iter().any(|known| known == id)
+        {
+            continue;
+        }
+        models.push(id.to_owned());
+        if models.len() == PROBE_MAX_MODELS {
+            break;
+        }
+    }
+    models
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +675,120 @@ mod tests {
         assert!(manager.child.is_none());
         manager.stop().await;
         assert!(manager.status().pid.is_none());
+    }
+
+    /// Serves `connections` requests, answering each by exact request path.
+    fn serve_probe(
+        routes: &'static [(&'static str, &'static str, &'static str)],
+        connections: usize,
+    ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let handler = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..connections {
+                let (mut socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let count = socket.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                let head = String::from_utf8_lossy(&request).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                assert!(head.starts_with("GET "), "{head}");
+                let (status, body) = routes
+                    .iter()
+                    .find(|(route, _, _)| *route == path)
+                    .map(|(_, status, body)| (*status, *body))
+                    .unwrap_or(("404 Not Found", ""));
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        (port, handler)
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_non_loopback_and_malformed_urls_without_network() {
+        for url in [
+            "http://localhost:8087/v1",
+            "http://example.com/v1",
+            "http://192.0.2.1:8087/v1",
+            "ftp://127.0.0.1:8087/v1",
+            "http://127.0.0.1:8087/v1?x=1",
+        ] {
+            let started = Instant::now();
+            let probe = probe_endpoint(url).await;
+            assert!(started.elapsed() < Duration::from_millis(100), "{url}");
+            assert!(!probe.reachable, "{url}");
+            assert_eq!(probe.latency_ms, None, "{url}");
+            assert!(probe.models.is_empty(), "{url}");
+            assert!(probe.error.is_some(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_lists_sanitized_deduplicated_model_ids() {
+        static ROUTES: &[(&str, &str, &str)] = &[(
+            "/v1/models",
+            "200 OK",
+            r#"{"object":"list","data":[{"id":"gemma-4-26b-a4b-it"},{"id":"gemma-4-26b-a4b-it"},{"id":"bad\nid"},{"id":"edama-petit"}]}"#,
+        )];
+        let (port, handler) = serve_probe(ROUTES, 1);
+        let probe = probe_endpoint(&format!("http://127.0.0.1:{port}/v1")).await;
+        assert_eq!(handler.join().unwrap(), vec!["/v1/models"]);
+        assert!(probe.reachable);
+        assert!(probe.latency_ms.is_some());
+        assert_eq!(probe.models, vec!["gemma-4-26b-a4b-it", "edama-petit"]);
+        assert_eq!(probe.error, None);
+    }
+
+    #[tokio::test]
+    async fn probe_falls_back_to_health_when_models_is_missing() {
+        static ROUTES: &[(&str, &str, &str)] = &[
+            ("/v1/models", "404 Not Found", ""),
+            ("/health", "200 OK", r#"{"status":"ok"}"#),
+        ];
+        let (port, handler) = serve_probe(ROUTES, 2);
+        let probe = probe_endpoint(&format!("http://127.0.0.1:{port}/v1")).await;
+        assert_eq!(handler.join().unwrap(), vec!["/v1/models", "/health"]);
+        assert!(probe.reachable);
+        assert!(probe.latency_ms.is_some());
+        assert!(probe.models.is_empty());
+        assert_eq!(probe.error, None);
+    }
+
+    #[tokio::test]
+    async fn probe_reports_unreachable_loopback_port_without_raw_error() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let probe = probe_endpoint(&format!("http://127.0.0.1:{port}/v1")).await;
+        assert_eq!(
+            probe,
+            LocalEndpointProbe {
+                reachable: false,
+                latency_ms: None,
+                models: Vec::new(),
+                error: None,
+            }
+        );
     }
 }

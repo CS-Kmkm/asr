@@ -144,6 +144,12 @@ export interface LocalServerConfig {
   reasoningOff?: boolean;
 }
 export interface LocalServerStatus { state: "stopped" | "starting" | "ready"; pid: number | null; readyMs: number | null; }
+export interface LocalEndpointProbe {
+  reachable: boolean;
+  latencyMs: number | null;
+  models: string[];
+  error: string | null;
+}
 export type StylePreference = "formal" | "casual" | "bullets" | "paragraphs";
 export interface LearnedStyleRule { preference: StylePreference; scope: string; modes: DictionaryMode[]; }
 /**

@@ -1052,5 +1052,9 @@
   "The model file could not be removed. It may be in use; switch to another model and try again.": {
     "code": "model_cache_remove_failed",
     "ja": "モデルファイルを削除できませんでした。使用中の可能性があります。別のモデルに切り替えてから再試行してください。"
+  },
+  "Use a numeric loopback URL ending in /v1.": {
+    "code": "local_endpoint_invalid_url",
+    "ja": "末尾が /v1 の数値ループバックURLを使用してください。"
   }
 }

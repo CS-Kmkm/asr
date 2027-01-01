@@ -513,6 +513,10 @@ export async function stopLocalServer(): Promise<void> {
   if (!inTauri) return;
   return invoke("stop_local_server");
 }
+export async function probeLocalCorrectionEndpoint(baseUrl: string): Promise<import("./types").LocalEndpointProbe> {
+  if (!inTauri) return { reachable: false, latencyMs: null, models: [], error: null };
+  return invoke("probe_local_correction_endpoint", { baseUrl });
+}
 
 /** Deletes suggestions from edits and learned entries; returns the number of deleted rows. */
 export async function deleteLearnedPersonalization(): Promise<number> {
