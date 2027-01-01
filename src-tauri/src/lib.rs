@@ -2000,6 +2000,7 @@ pub fn run() {
             commands::propose_style_from_edit,
             commands::set_learned_style_rule,
             commands::get_local_server_status,
+            commands::probe_local_correction_endpoint,
             commands::start_local_server,
             commands::stop_local_server,
             commands::delete_learned_personalization,

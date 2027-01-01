@@ -3751,6 +3751,13 @@ pub(crate) async fn get_local_server_status() -> Result<crate::local_llm::Server
 }
 
 #[tauri::command]
+pub(crate) async fn probe_local_correction_endpoint(
+    base_url: String,
+) -> Result<crate::local_llm::LocalEndpointProbe, String> {
+    Ok(crate::local_llm::probe_endpoint(&base_url).await)
+}
+
+#[tauri::command]
 pub(crate) async fn start_local_server(
     services: State<'_, Services>,
     storage: State<'_, Storage>,
